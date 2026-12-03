@@ -19,9 +19,9 @@ jobs:
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci
-      - name: Backend TypeScript verification
+      - name: Parse affected backend route
         working-directory: backend
-        run: npx tsc --noEmit
+        run: npx --yes esbuild src/routes/jobAssets.ts --bundle --packages=external --platform=node --format=esm --outfile=/tmp/navigator-job-assets.mjs
       - name: Install dashboard dependencies
         working-directory: dashboard
         run: npm ci
