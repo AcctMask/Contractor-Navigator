@@ -116,16 +116,29 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
     void load()
   }, [load])
 
+  // Reuse authenticated thumbnail blobs across gallery expansion and refreshes.
+  // Cache keys include the tenant/job boundary; originals remain separate.
+  const thumbnailPreviewCache = useRef<Map<string, string>>(new Map())
+
+  useEffect(() => () => {
+    thumbnailPreviewCache.current.forEach(url => URL.revokeObjectURL(url))
+    thumbnailPreviewCache.current.clear()
+  }, [])
+
   useEffect(() => {
     let cancelled = false
-    const created: string[] = []
-
     async function fetchPreviews() {
       const visible = expanded ? photos : photos.slice(0, 3)
       const next: Record<number, string> = {}
 
       for (const photo of visible) {
         if (cancelled) break
+        const cacheKey = `${tenantSlug}:${jobId}:${photo.id}`
+        const cached = thumbnailPreviewCache.current.get(cacheKey)
+        if (cached) {
+          next[photo.id] = cached
+          continue
+        }
         try {
           const response = await fetch(
             `${API_BASE}/assets/${encodeURIComponent(tenantSlug)}/file/${photo.id}?variant=thumb`,
@@ -134,22 +147,19 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
           if (!response.ok) continue
           const url = URL.createObjectURL(await response.blob())
           if (cancelled) { URL.revokeObjectURL(url); break }
-          created.push(url)
+          thumbnailPreviewCache.current.set(cacheKey, url)
           next[photo.id] = url
         } catch {
           // Never expose an unauthenticated fallback URL.
         }
       }
 
-      if (!cancelled) setPreviews(next)
+      if (!cancelled) setPreviews(current => ({ ...current, ...next }))
     }
 
     void fetchPreviews()
-    return () => {
-      cancelled = true
-      created.forEach(url => URL.revokeObjectURL(url))
-    }
-  }, [photos, expanded, tenantSlug])
+    return () => { cancelled = true }
+  }, [photos, expanded, tenantSlug, jobId])
 
   useEffect(() => {
     if (selectedViewerPhotoId === null || fullResolution[selectedViewerPhotoId]) return
