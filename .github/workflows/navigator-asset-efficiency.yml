@@ -25,6 +25,9 @@ jobs:
       - name: Thumbnail integrity, concurrency and savings
         working-directory: backend
         run: npx tsx --test tests/photoThumbnail.test.ts
+      - name: Asset authorization and workflow acceptance
+        working-directory: backend
+        run: npx tsx --test tests/assetEfficiencyAcceptance.test.ts
       - name: Install dashboard dependencies
         working-directory: dashboard
         run: npm ci
