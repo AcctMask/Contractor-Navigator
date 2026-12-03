@@ -82,8 +82,8 @@ before(async () => {
       const report = params.length < 10
       const a = report
         ? { id, tenant_id: Number(params[0]), job_id: Number(params[1]),
-          original_name: String(params.find(x => typeof x === "string" && x.endsWith(".pdf")) || "report.pdf"),
-          stored_path: String(params.find(x => typeof x === "string" && x.endsWith(".pdf") && x.includes(root)) || ""),
+          original_name: String(params[2]),
+          stored_path: String(params[4]),
           asset_type: "file", mime_type: "application/pdf", created_by_user_id: 1 }
         : { id, tenant_id: Number(params[0]), job_id: Number(params[1]), asset_type: params[2],
           original_name: params[5], stored_path: params[7], mime_type: params[9],
@@ -94,6 +94,10 @@ before(async () => {
     }
     if (s.includes("from timeline_events") && s.includes("photo_report_sequence_saved")) {
       return result([{ meta: { photo_ids: [88] } }])
+    }
+    if (s.includes("from job_assets a") && s.includes("photo_report_generated")) {
+      const a = assets.get(Number(params[2]))
+      return result(a && a.mime_type === "application/pdf" && a.tenant_id === Number(params[0]) && a.job_id === Number(params[1]) && pdfReportId === a.id ? [a] : [])
     }
     if (s.includes("from job_assets") && s.includes("id = any(")) {
       return result((params[2] as number[]).map(id => assets.get(Number(id))).filter(a =>
