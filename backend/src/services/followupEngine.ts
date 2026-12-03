@@ -2690,6 +2690,20 @@ export async function handleInboundMessageByTenantSlug(
     console.warn("Navigator inbound SMS AA activity reporting failed; continuing customer handling", error)
   }
 
+  // Preserve inbound records and staff visibility, but never let an incoming
+  // message override a human pause or an existing automatic safety pause.
+  const currentJob = await getJob(tenantId, jobId)
+  if (currentJob.bot_paused) {
+    await addTimelineEvent(
+      tenantId,
+      jobId,
+      "ai_message_skipped",
+      "Automated inbound SMS response skipped because bot is paused",
+      { stage: currentJob.stage, reason: "bot_paused", channel: "sms" }
+    )
+    return { ok: true, suppressed: true, reason: "bot_paused" }
+  }
+
   /*
    * Customer-frustration safety valve.
    *
