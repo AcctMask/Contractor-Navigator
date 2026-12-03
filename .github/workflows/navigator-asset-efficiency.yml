@@ -1,0 +1,30 @@
+name: Navigator 5.5 Asset Efficiency
+
+on:
+  push:
+    branches:
+      - navigator-5.5-asset-efficiency
+  workflow_dispatch:
+
+jobs:
+  asset-efficiency:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Backend TypeScript verification
+        working-directory: backend
+        run: npx tsc --noEmit
+      - name: Install dashboard dependencies
+        working-directory: dashboard
+        run: npm ci
+      - name: Frontend production build
+        working-directory: dashboard
+        run: npm run build
