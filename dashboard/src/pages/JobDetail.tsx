@@ -495,14 +495,6 @@ export default function JobDetail() {
       setPhotoSequences(restoredSequence)
     }
 
-    const recentPhotos = loadedAssets
-      .filter(
-        (asset: any) =>
-          asset.asset_type === "photo" ||
-          String(asset.mime_type || "").startsWith("image/")
-      )
-      .slice(0, 3)
-
     // The assets effect loads gallery previews; do not request originals here.
   }
 
