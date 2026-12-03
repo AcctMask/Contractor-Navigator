@@ -79,7 +79,7 @@ before(async () => {
     }
     if (s.includes("insert into job_assets")) {
       const id = nextAsset++
-      const report = params.length < 10
+      const report = params.length === 10
       const a = report
         ? { id, tenant_id: Number(params[0]), job_id: Number(params[1]),
           original_name: String(params[2]),
