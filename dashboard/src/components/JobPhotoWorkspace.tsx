@@ -56,6 +56,7 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
     spanish ? (categoryLabels[key] || key) : key
   const [photos, setPhotos] = useState<Photo[]>([])
   const [previews, setPreviews] = useState<Record<number, string>>({})
+  const [fullResolution, setFullResolution] = useState<Record<number, string>>({})
   const [files, setFiles] = useState<File[]>([])
   const [category, setCategory] = useState("Roof")
   const [descriptions, setDescriptions] = useState<Record<number, string>>({})
@@ -70,7 +71,8 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
   const [expanded, setExpanded] = useState(true)
   const [selectedViewerPhotoId, setSelectedViewerPhotoId] = useState<number | null>(null)
   const [photoZoom, setPhotoZoom] = useState(1)
-  const previewUrls = useRef<string[]>([])
+  const originalUrls = useRef<string[]>([])
+  const fullResolutionRef = useRef<Record<number, string>>({})
 
   const base = `${API_BASE}/assets/${encodeURIComponent(tenantSlug)}/job/${jobId}`
 
@@ -126,11 +128,12 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
         if (cancelled) break
         try {
           const response = await fetch(
-            `${API_BASE}/assets/${encodeURIComponent(tenantSlug)}/file/${photo.id}`,
+            `${API_BASE}/assets/${encodeURIComponent(tenantSlug)}/file/${photo.id}?variant=thumb`,
             { headers: headers() }
           )
           if (!response.ok) continue
           const url = URL.createObjectURL(await response.blob())
+          if (cancelled) { URL.revokeObjectURL(url); break }
           created.push(url)
           next[photo.id] = url
         } catch {
@@ -142,13 +145,38 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
     }
 
     void fetchPreviews()
-
     return () => {
       cancelled = true
       created.forEach(url => URL.revokeObjectURL(url))
-      previewUrls.current = []
     }
   }, [photos, expanded, tenantSlug])
+
+  useEffect(() => {
+    if (selectedViewerPhotoId === null || fullResolution[selectedViewerPhotoId]) return
+    let cancelled = false
+    const selectedId = selectedViewerPhotoId
+    void (async () => {
+      try {
+        const response = await fetch(
+          `${API_BASE}/assets/${encodeURIComponent(tenantSlug)}/file/${selectedId}`,
+          { headers: headers() }
+        )
+        if (!response.ok) return
+        const url = URL.createObjectURL(await response.blob())
+        if (cancelled) { URL.revokeObjectURL(url); return }
+        fullResolutionRef.current[selectedId] = url
+        originalUrls.current.push(url)
+        setFullResolution(current => ({ ...current, [selectedId]: url }))
+      } catch {
+        // The original must never be replaced with a lower resolution image.
+      }
+    })()
+    return () => { cancelled = true }
+  }, [selectedViewerPhotoId, tenantSlug, fullResolution])
+
+  useEffect(() => () => {
+    originalUrls.current.forEach(url => URL.revokeObjectURL(url))
+  }, [])
 
   async function request(
     endpoint: string,
@@ -469,9 +497,9 @@ export default function JobPhotoWorkspace({ tenantSlug, jobId }: Props) {
                 overflow: "auto",
                 textAlign: "center",
               }}>
-                {previews[photo.id] ? (
+                {fullResolution[photo.id] ? (
                   <img
-                    src={previews[photo.id]}
+                    src={fullResolution[photo.id]}
                     alt={photo.note || photo.original_name || "Job photo"}
                     style={{
                       maxWidth: photoZoom === 1 ? "100%" : "none",

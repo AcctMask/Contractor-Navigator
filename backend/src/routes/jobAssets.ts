@@ -227,6 +227,47 @@ async function ensureAssetCategoryColumn() {
   `)
 }
 
+// Thumbnail cache is derived data only. Originals are never modified.
+const thumbnailInFlight = new Map<string, Promise<string>>()
+
+async function ensurePhotoThumbnail(
+  originalPath: string,
+  tenantId: number,
+  assetId: number
+): Promise<string> {
+  const stat = await fs.promises.stat(originalPath)
+  const cacheDirectory = path.join(getUploadRoot(), "thumbnail-cache", String(tenantId))
+  const fileKey = `${assetId}-${stat.size}-${Math.trunc(stat.mtimeMs)}.webp`
+  const thumbnailPath = path.join(cacheDirectory, fileKey)
+
+  if (fs.existsSync(thumbnailPath)) return thumbnailPath
+  const running = thumbnailInFlight.get(thumbnailPath)
+  if (running) return running
+
+  const generation = (async () => {
+    await fs.promises.mkdir(cacheDirectory, { recursive: true })
+    if (fs.existsSync(thumbnailPath)) return thumbnailPath
+    const temporaryPath = `${thumbnailPath}.${randomUUID()}.tmp`
+    try {
+      await sharp(originalPath)
+        .rotate()
+        .resize({ width: 480, height: 480, fit: "inside", withoutEnlargement: true })
+        .webp({ quality: 72 })
+        .toFile(temporaryPath)
+      await fs.promises.rename(temporaryPath, thumbnailPath)
+      return thumbnailPath
+    } finally {
+      await fs.promises.rm(temporaryPath, { force: true })
+    }
+  })()
+  thumbnailInFlight.set(thumbnailPath, generation)
+  try {
+    return await generation
+  } finally {
+    thumbnailInFlight.delete(thumbnailPath)
+  }
+}
+
 export async function registerJobAssetsRoutes(app: FastifyInstance) {
   app.get("/assets/:tenantSlug/job/:jobId", async (req: any, reply) => {
     try {
@@ -493,6 +534,25 @@ export async function registerJobAssetsRoutes(app: FastifyInstance) {
       if (!resolvedPath || !fs.existsSync(resolvedPath)) {
         reply.code(404)
         return { ok: false, error: "File missing from disk" }
+      }
+
+      // Thumbnail mode reuses the original asset's tenant and workforce authorization.
+      // A non-image cannot be converted or served as a thumbnail.
+      if ((req.query as any)?.variant === "thumb") {
+        if (!isJobPhoto) {
+          reply.code(415)
+          return { ok: false, error: "Thumbnail unavailable for non-image asset" }
+        }
+        try {
+          const thumbnailPath = await ensurePhotoThumbnail(resolvedPath, tenantId, Number(assetId))
+          reply.header("Content-Type", "image/webp")
+          reply.header("Content-Disposition", "inline")
+          reply.header("Cache-Control", "private, max-age=3600")
+          return reply.send(fs.createReadStream(thumbnailPath))
+        } catch {
+          reply.code(415)
+          return { ok: false, error: "Unable to generate photo thumbnail" }
+        }
       }
 
       reply.header("Content-Type", asset.mime_type || "application/octet-stream")

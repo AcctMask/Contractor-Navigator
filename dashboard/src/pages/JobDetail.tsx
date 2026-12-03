@@ -93,6 +93,8 @@ export default function JobDetail() {
   const [showAllDocuments, setShowAllDocuments] = useState(false)
   const [photoSequences, setPhotoSequences] = useState<Record<string, string>>({})
   const [photoPreviewUrls, setPhotoPreviewUrls] = useState<Record<string, string>>({})
+  const [originalPhotoUrls, setOriginalPhotoUrls] = useState<Record<string, string>>({})
+  const originalPhotoUrlsRef = useRef<Record<string, string>>({})
   const [photoRotations, setPhotoRotations] = useState<Record<string, number>>({})
   const [photoLocations, setPhotoLocations] = useState<Record<string, string>>({})
   const [savingPhotoSequence, setSavingPhotoSequence] = useState(false)
@@ -403,11 +405,13 @@ export default function JobDetail() {
     }
   }
 
+  const photoPreviewInFlight = useRef<Set<string>>(new Set())
+
   async function loadPhotoPreviews(photoAssets: any[]) {
     const token = getToken()
 
     const missingPhotos = photoAssets.filter(
-      (asset) => !photoPreviewUrls[String(asset.id)]
+      (asset) => !photoPreviewUrls[String(asset.id)] && !photoPreviewInFlight.current.has(String(asset.id))
     )
 
     if (missingPhotos.length === 0) return
@@ -416,10 +420,11 @@ export default function JobDetail() {
       missingPhotos.map(async (asset) => {
         try {
           const assetUrl = asset.download_url
-            ? `${API_BASE}${asset.download_url}`
-            : asset.url
+            ? `${API_BASE}${asset.download_url}?variant=thumb`
+            : asset.url ? `${asset.url}${asset.url.includes("?") ? "&" : "?"}variant=thumb` : null
 
           if (!assetUrl) return null
+          photoPreviewInFlight.current.add(String(asset.id))
 
           const res = await fetch(assetUrl, {
             headers: {
@@ -436,6 +441,8 @@ export default function JobDetail() {
           return [String(asset.id), URL.createObjectURL(blob)] as const
         } catch {
           return null
+        } finally {
+          photoPreviewInFlight.current.delete(String(asset.id))
         }
       })
     )
@@ -496,7 +503,7 @@ export default function JobDetail() {
       )
       .slice(0, 3)
 
-    await loadPhotoPreviews(recentPhotos)
+    // The assets effect loads gallery previews; do not request originals here.
   }
 
   function setField(field: string, value: string) {
@@ -2399,6 +2406,38 @@ export default function JobDetail() {
     }
   }, [id, currentUser])
 
+  useEffect(() => {
+    if (!selectedPhotoId || originalPhotoUrls[selectedPhotoId]) return
+    const asset = assets.find((item: any) => String(item.id) === selectedPhotoId)
+    if (!asset) return
+
+    let cancelled = false
+    const photoId = selectedPhotoId
+    const url = asset.download_url ? `${API_BASE}${asset.download_url}` : asset.url
+    if (!url) return
+
+    void (async () => {
+      try {
+        const response = await fetch(url, {
+          headers: { Authorization: `Bearer ${getToken()}` },
+        })
+        if (!response.ok) return
+        const objectUrl = URL.createObjectURL(await response.blob())
+        if (cancelled) { URL.revokeObjectURL(objectUrl); return }
+        originalPhotoUrlsRef.current[photoId] = objectUrl
+        setOriginalPhotoUrls(current => ({ ...current, [photoId]: objectUrl }))
+      } catch {
+        // Full-resolution inspection must never silently use a thumbnail.
+      }
+    })()
+
+    return () => { cancelled = true }
+  }, [selectedPhotoId, assets, originalPhotoUrls])
+
+  useEffect(() => () => {
+    Object.values(originalPhotoUrlsRef.current).forEach(url => URL.revokeObjectURL(url))
+  }, [])
+
   function openPhoto(asset: any) {
     setPhotoZoom(1)
     setSelectedPhotoId(String(asset.id))
@@ -2451,9 +2490,9 @@ export default function JobDetail() {
           overflow: "auto",
           textAlign: "center",
         }}>
-          {photoPreviewUrls[String(photo.id)] ? (
+          {originalPhotoUrls[String(photo.id)] ? (
             <img
-              src={photoPreviewUrls[String(photo.id)]}
+              src={originalPhotoUrls[String(photo.id)]}
               alt={photo.note || photo.original_name || "Job photo"}
               style={{
                 maxWidth: photoZoom === 1 ? "100%" : "none",
