@@ -106,6 +106,7 @@ export default function DocumentPipelinePage() {
   const [job, setJob] = useState<JobSummary | null>(null)
   const [documents, setDocuments] = useState<DocumentPackage[]>([])
   const [assets, setAssets] = useState<JobAsset[]>([])
+  const [attachmentLoad, setAttachmentLoad] = useState<{ jobId: string; state: "loading" | "ready" | "error"; message?: string }>({ jobId: "", state: "loading" })
   const [selectedAssetIds, setSelectedAssetIds] = useState<number[]>([])
   const [attachmentProgress, setAttachmentProgress] = useState<
     Array<{
@@ -316,58 +317,39 @@ export default function DocumentPipelinePage() {
     }
   }
 
-  async function loadAttachmentAssets() {
-    if (!jobId) {
-      setAssets([])
-      setSelectedAssetIds([])
-      return
-    }
-
-    try {
-      const token = getToken()
-
-      const res = await fetch(
-        `${API_BASE}/assets/${getTenantSlug()}/job/${jobId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      )
-
-      const json = await res.json()
-
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || "Failed to load job files")
-      }
-
-      const loadedAssets = Array.isArray(json.assets)
-        ? json.assets
-        : []
-
-      setAssets(loadedAssets)
-
-      setSelectedAssetIds((current) =>
-        current.filter((id) =>
-          loadedAssets.some(
-            (asset: JobAsset) =>
-              Number(asset.id) === id
-          )
-        )
-      )
-    } catch (err: any) {
-      setAssets([])
-      setSelectedAssetIds([])
-      errorToast(
-        err?.message ||
-          "Failed to load job files"
-      )
-    }
-  }
-
   useEffect(() => {
+    let cancelled = false
+    setAssets([])
+    setSelectedAssetIds([])
+    setAttachmentLoad({ jobId, state: "loading" })
+    if (!jobId) return
+    async function loadAttachmentAssets() {
+      try {
+        const res = await fetch(
+          `${API_BASE}/assets/${getTenantSlug()}/job/${jobId}`,
+          { headers: { Authorization: `Bearer ${getToken()}` } }
+        )
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("Authorization failed while loading job documents. Sign in again or check access.")
+        }
+        if (!res.ok) throw new Error(`Job document retrieval failed (HTTP ${res.status}).`)
+        const json = await res.json().catch(() => null)
+        if (!json || json.ok !== true || !Array.isArray(json.assets)) {
+          throw new Error("Invalid job document response. Reload the page and try again.")
+        }
+        if (cancelled) return
+        setAssets(json.assets)
+        setAttachmentLoad({ jobId, state: "ready" })
+      } catch (err: any) {
+        if (cancelled) return
+        setAttachmentLoad({ jobId, state: "error", message: err?.message || "Job document retrieval failed." })
+      }
+    }
     void loadAttachmentAssets()
+    return () => { cancelled = true }
   }, [jobId])
+
+  const attachmentsReady = !!jobId && attachmentLoad.jobId === jobId && attachmentLoad.state === "ready"
 
   async function saveEstimateDetails() {
     setError("")
@@ -430,7 +412,7 @@ export default function DocumentPipelinePage() {
   }
 
   async function sendPackage(packageId: number) {
-    if (isSendingPackage) return
+    if (isSendingPackage || !attachmentsReady) return
 
     setError("")
     setIsSendingPackage(true)
@@ -1270,7 +1252,7 @@ export default function DocumentPipelinePage() {
           Nothing selected preserves the current send behavior.
         </p>
 
-        {assets.filter(
+        {!jobId ? <p>Select a job to load its documents.</p> : attachmentLoad.jobId !== jobId || attachmentLoad.state === "loading" ? <p>Loading job documents...</p> : attachmentLoad.state === "error" ? <p role="alert">{attachmentLoad.message}</p> : assets.filter(
           (asset) =>
             !(asset.asset_type === "photo" || String(asset.mime_type || "").startsWith("image/"))
         ).length ? (
@@ -1475,7 +1457,7 @@ export default function DocumentPipelinePage() {
                       <button
                         type="button"
                         onClick={() => sendPackage(doc.id)}
-                        disabled={isSendingPackage}
+                        disabled={isSendingPackage || !attachmentsReady}
                         style={{
                           ...buttonStyle,
                           opacity: isSendingPackage ? 0.72 : 1,
