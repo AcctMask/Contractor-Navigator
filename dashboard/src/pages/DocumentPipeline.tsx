@@ -1272,13 +1272,13 @@ export default function DocumentPipelinePage() {
 
         {assets.filter(
           (asset) =>
-            String(asset.asset_category || "").trim() === "Documents"
+            !(asset.asset_type === "photo" || String(asset.mime_type || "").startsWith("image/"))
         ).length ? (
           <div style={{ display: "grid", gap: "10px" }}>
             {assets
               .filter(
                 (asset) =>
-                  String(asset.asset_category || "").trim() === "Documents"
+                  !(asset.asset_type === "photo" || String(asset.mime_type || "").startsWith("image/"))
               )
               .map((asset) => {
               const assetId = Number(asset.id)
