@@ -40,10 +40,19 @@ import {
   schedulerTickEms,
 } from "./services/scheduler"
 import { commercialRoutes } from "./modules/commercial/routes"
+import { getCurrentUserFromToken } from "./services/authService"
+import { enforcePresentationSession } from "./services/presentationAuthorization"
 
 dotenv.config()
 
 const app = Fastify({ logger: true })
+
+// This guard is registered before every route so Presentation credentials cannot
+// reach handlers registered by other route modules. Session lookup is deliberately
+// fail closed: revocation and database validation errors stop the request.
+app.addHook("preHandler", async (request: any, reply) => {
+  return enforcePresentationSession(request, reply, getCurrentUserFromToken)
+})
 
 await app.register(cors, { origin: true })
 await app.register(formbody)
