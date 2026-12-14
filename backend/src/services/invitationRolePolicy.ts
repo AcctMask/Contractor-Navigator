@@ -6,5 +6,17 @@ export function normalizeInvitationRole(value: unknown) {
 }
 
 export function isPresentationInvitationEnabled() {
-  return process.env.PRESENTATION_INVITATIONS_ENABLED === "true"
+  const email = String(process.env.PRESENTATION_INVITATION_TEST_EMAIL || "")
+    .trim()
+    .toLowerCase()
+  return process.env.PRESENTATION_INVITATIONS_ENABLED === "true" &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+}
+
+export function isPresentationInvitationAllowed(email: unknown) {
+  if (!isPresentationInvitationEnabled()) return false
+  const target = String(process.env.PRESENTATION_INVITATION_TEST_EMAIL || "")
+    .trim()
+    .toLowerCase()
+  return String(email || "").trim().toLowerCase() === target
 }

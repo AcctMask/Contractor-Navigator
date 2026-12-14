@@ -1,4 +1,5 @@
 import { getMe, getToken } from "../lib/auth"
+import { useLanguage } from "../context/LanguageContext"
 import WorkforceCompanyCrew from "../components/WorkforceCompanyCrew"
 import { useEffect, useMemo,
   useRef, useState } from "react"
@@ -56,12 +57,14 @@ function getAppOrigin() {
 }
 
 export default function UsersPage() {
+  const { t } = useLanguage()
   const [users, setUsers] = useState<UserRow[]>([])
   const [invitations, setInvitations] = useState<InvitationRow[]>([])
   const [email, setEmail] = useState("")
   const [mobilePhone, setMobilePhone] = useState("")
   const [fullName, setFullName] = useState("")
   const [role, setRole] = useState("admin")
+  const [presentationInvitationAvailable, setPresentationInvitationAvailable] = useState(false)
   const [subcontractorCompanyName, setSubcontractorCompanyName] = useState("")
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -318,6 +321,9 @@ export default function UsersPage() {
       setCurrentUserId(
         currentUser?.id ??
           null
+      )
+      setPresentationInvitationAvailable(
+        currentUser?.presentation_invitation_available === true
       )
 
       setStatus("Loaded")
@@ -1255,7 +1261,15 @@ export default function UsersPage() {
                 <option value="manager">manager</option>
                 <option value="staff">staff</option>
                 <option value="subcontractor">subcontractor</option>
+                {presentationInvitationAvailable && (
+                  <option value="presentation">{t("presentation")}</option>
+                )}
               </select>
+              {role === "presentation" && (
+                <p style={{ marginTop: "8px", opacity: 0.75 }}>
+                  {t("presentationInvitationTestOnly")}
+                </p>
+              )}
             </div>
 
             {role === "subcontractor" ? (

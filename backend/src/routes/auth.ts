@@ -40,6 +40,7 @@ import {
   getTenantConversationProfileBySlug,
 } from "../services/companyDnaRuntimeService"
 import { registerPresentationRoutes } from "./presentation"
+import { isPresentationInvitationEnabled } from "../services/invitationRolePolicy"
 
 const APP_BASE_URL =
   process.env.APP_BASE_URL || "https://contractor-navigator.vercel.app"
@@ -771,7 +772,13 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       }
 
       const user = await getCurrentUserFromToken(token)
-      return { ok: true, user }
+      return {
+        ok: true,
+        user: {
+          ...user,
+          presentation_invitation_available: isPresentationInvitationEnabled(),
+        },
+      }
     } catch (err: any) {
       reply.code(401)
       return { ok: false, error: err?.message || String(err) }

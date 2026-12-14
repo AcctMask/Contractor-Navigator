@@ -15,6 +15,7 @@ export type AuthUser = {
   role: string
   is_active: boolean
   preferred_language?: "en" | "es"
+  presentation_invitation_available?: boolean
 }
 
 export function getToken() {
