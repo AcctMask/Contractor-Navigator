@@ -59,7 +59,7 @@ export default function ProtectedRoute({
   }
 
   if (roles && roles.length && !roles.includes(user.role)) {
-    return <Navigate to={unauthorizedTo} replace />
+    return <Navigate to={user.role === "presentation" ? "/presentation" : unauthorizedTo} replace />
   }
 
   return <>{children}</>

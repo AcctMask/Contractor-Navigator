@@ -30,12 +30,13 @@ import {
   clearToken,
   getToken,
   isLoggedIn,
+  saveMyPreferredLanguage,
 } from "./lib/auth"
 import {
   type WorkforceLanguage,
 } from "./lib/workforceLanguage"
 import { useLanguage } from "./context/LanguageContext"
-import { translateNavigationLabel } from "./lib/workforceLanguage"
+import { translateNavigationLabel, workforceText } from "./lib/workforceLanguage"
 import { useTenant } from "./context/TenantContext"
 import { useCompanyDna } from "./context/CompanyDnaContext"
 import SignDocument from "./pages/SignDocument"
@@ -44,6 +45,7 @@ import { openFinancialOperations } from "./lib/financialOperations"
 import { getOperationalIntelligenceAccess, openOperationalIntelligence } from "./lib/operationalIntelligence"
 import WorkforceAcceptInvite from "./pages/WorkforceAcceptInvite"
 import CrewPortal from "./pages/CrewPortal"
+import PresentationPage from "./pages/Presentation"
 
 function HeaderBar() {
   const location = useLocation()
@@ -69,6 +71,7 @@ function HeaderBar() {
 
   const [tenantDirectoryError, setTenantDirectoryError] =
     useState("")
+  const [languagePreferenceError, setLanguagePreferenceError] = useState("")
 
   const [financialOperationsError, setFinancialOperationsError] =
     useState("")
@@ -85,9 +88,6 @@ function HeaderBar() {
       setPlatformTenants([])
       return
     }
-
-    void getOperationalIntelligenceAccess().then(setOperationalIntelligenceAuthorized)
-      .catch(() => setOperationalIntelligenceAuthorized(false))
 
     const token = getToken()
 
@@ -115,6 +115,15 @@ function HeaderBar() {
         }
 
         setCurrentUser(data.user)
+
+        if (data.user?.role === "presentation") {
+          setOperationalIntelligenceAuthorized(false)
+          setPlatformTenants([])
+          return null
+        }
+
+        void getOperationalIntelligenceAccess().then(setOperationalIntelligenceAuthorized)
+          .catch(() => setOperationalIntelligenceAuthorized(false))
 
         if (
           data.user?.role !==
@@ -200,7 +209,11 @@ function HeaderBar() {
 
   function saveHeaderLanguage(next: WorkforceLanguage) {
     if (next === headerPreferredLanguage) return
+    setLanguagePreferenceError("")
     setHeaderPreferredLanguage(next)
+    void saveMyPreferredLanguage(next).catch(() => {
+      setLanguagePreferenceError(workforceText(next, "languageSaveFailed"))
+    })
   }
 
   function handleLogout() {
@@ -274,6 +287,7 @@ function HeaderBar() {
                 ),
               )}
             </select>
+            {languagePreferenceError ? <span role="alert" style={{ color: "#fecaca", fontSize: 11 }}>{languagePreferenceError}</span> : null}
 
             {tenantDirectoryError ? (
               <span
@@ -292,7 +306,11 @@ function HeaderBar() {
       <div style={headerLinks}>
         {authed ? (
           <>
-            {workspace.navigation.map(
+            {currentUser ? currentUser.role === "presentation" ? (
+              <Link to="/presentation" style={activeLinkStyle}>
+                {translateNavigationLabel(headerPreferredLanguage, "Presentation")}
+              </Link>
+            ) : workspace.navigation.map(
               (item) => (
                 <div
                   key={item.id}
@@ -380,9 +398,9 @@ function HeaderBar() {
                   ) : null}
                 </div>
               ),
-            )}
+            ) : null}
 
-            {[
+            {currentUser?.role !== "presentation" && [
               "g2g-roofing",
               "actual-assistant-llc",
               "actual-assistant",
@@ -531,6 +549,17 @@ function ProtectedPage({ children }: { children: ReactNode }) {
   )
 }
 
+function PresentationProtectedPage({ children }: { children: ReactNode }) {
+  return (
+    <ProtectedRoute roles={["presentation"]} unauthorizedTo="/">
+      <div style={pageStyle}>
+        <HeaderBar />
+        {children}
+      </div>
+    </ProtectedRoute>
+  )
+}
+
 function JobDetailProtectedPage({ children }: { children: ReactNode }) {
   return (
     <ProtectedRoute
@@ -579,6 +608,7 @@ export default function App() {
       <Route path="/social" element={<ProtectedPage><SocialPage /></ProtectedPage>} />
       <Route path="/estimator" element={<ProtectedPage><EstimatorPage /></ProtectedPage>} />
       <Route path="/timeline" element={<ProtectedPage><TimelinePage /></ProtectedPage>} />
+      <Route path="/presentation" element={<PresentationProtectedPage><PresentationPage /></PresentationProtectedPage>} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/accept-invite/:token" element={<AcceptInvitePage />} />
           <Route

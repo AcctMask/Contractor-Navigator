@@ -39,6 +39,7 @@ import {
 import {
   getTenantConversationProfileBySlug,
 } from "../services/companyDnaRuntimeService"
+import { registerPresentationRoutes } from "./presentation"
 
 const APP_BASE_URL =
   process.env.APP_BASE_URL || "https://contractor-navigator.vercel.app"
@@ -162,6 +163,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       return reply.code(403).send({ ok: false, error: "Tenant access denied" })
   })
   registerNavigatorSignedMfa(app)
+  await registerPresentationRoutes(app)
   // Tenant administrator explicitly enables mandatory MFA. No client-selected tenant ID.
   app.post("/auth/tenant/mfa/require", async (request: any, reply) => {
     reply.header("Cache-Control", "no-store, private")
