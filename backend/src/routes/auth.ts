@@ -127,6 +127,17 @@ export async function registerAuthRoutes(app: FastifyInstance) {
   })
   app.addHook("preHandler", async (request, reply) => {
     const route = request.routeOptions.url || ""
+    // Presentation sessions must never inherit operational route access.
+    // Until audited presentation projections exist, deny all business routes.
+    const presentationToken = getBearerToken(request)
+    if (presentationToken) {
+      const presentationActor = await getCurrentUserFromToken(presentationToken).catch(() => null)
+      if (presentationActor?.role === "presentation" &&
+          !(request.method === "GET" && route === "/auth/me")) {
+        return reply.code(403).send({ ok: false, error: "Presentation access is read-only" })
+      }
+    }
+
     if (route === "/auth/:tenantSlug/login" || route.startsWith("/integrations/") ||
         ["/platform/tenant-runtime/:tenantSlug", "/platform/conversation-profile/:tenantSlug",
          "/platform/company-dna-runtime/:tenantSlug", "/platform/provisioning-status/:tenantSlug"]
