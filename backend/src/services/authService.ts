@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import { randomBytes, createHash, randomUUID } from "crypto"
 import { pool } from "../db/db"
-import { isPresentationInvitationEnabled, normalizeInvitationRole } from "./invitationRolePolicy"
+import { isPresentationInvitationAllowed, normalizeInvitationRole } from "./invitationRolePolicy"
 
 type AppUser = {
   id: number
@@ -370,8 +370,8 @@ export async function inviteUserByTenantSlug(
   const invitedByUserId = input.invited_by_user_id || null
 
   if (!role) throw new Error("Invalid user role")
-  if (role === "presentation" && !isPresentationInvitationEnabled()) {
-    throw new Error("Presentation invitations are disabled pending security verification")
+  if (role === "presentation" && !isPresentationInvitationAllowed(email)) {
+    throw new Error("Presentation invitation is disabled or recipient is not the allowlisted test account")
   }
 
   if (role === "subcontractor" && !subcontractorCompanyName) {

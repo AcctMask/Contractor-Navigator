@@ -23,6 +23,8 @@ const payload = {
     let persistedLanguage = null
     let projectionRequests = 0
     let revoked = false
+    let activeRole = "presentation"
+    let invitationAvailable = false
     const observedBusinessWrites = []
     await page.addInitScript(() => {
       if (!localStorage.getItem("synthetic_presentation_seeded")) {
@@ -37,7 +39,9 @@ const payload = {
       if (!(url.pathname.startsWith("/auth/") || url.pathname.startsWith("/integrations/") ||
           url.pathname === "/presentation/demo-tenant/overview")) return route.continue()
       const send = (json, status = 200) => route.fulfill({ status, json })
-      if (url.pathname === "/auth/me") return send({ ok: true, user: { id: 1, tenant_id: 3, email: "presenter@example.invalid", full_name: "Presenter", role: "presentation", is_active: true, preferred_language: persistedLanguage || "en" } })
+      if (url.pathname === "/auth/me") return send({ ok: true, user: { id: 1, tenant_id: 3, email: "chairman-test@example.invalid", full_name: "Chairman Test", role: activeRole, is_active: true, preferred_language: persistedLanguage || "en", presentation_invitation_available: invitationAvailable } })
+      if (/^\/auth\/[^/]+\/users$/.test(url.pathname) && req.method() === "GET") return send({ ok: true, users: [] })
+      if (/^\/auth\/[^/]+\/invitations$/.test(url.pathname) && req.method() === "GET") return send({ ok: true, invitations: [] })
       if (url.pathname === "/auth/me/language" && req.method() === "PATCH") {
         persistedLanguage = req.postDataJSON().preferred_language
         return send({ ok: true, user: { role: "presentation", preferred_language: persistedLanguage } })
@@ -82,7 +86,35 @@ const payload = {
     await page.reload()
     await page.waitForURL("http://127.0.0.1:5179/login")
     assert.equal(await page.evaluate(() => localStorage.getItem("contractor_autopilot_token")), null)
-    console.log("Presentation browser smoke PASS: seven read-only views, English/Spanish rendering, language persistence, revocation response, no business writes")
+    activeRole = "admin"
+    invitationAvailable = false
+    persistedLanguage = "en"
+    await page.evaluate(() => {
+      localStorage.setItem("contractor_autopilot_token", "synthetic-admin-token")
+      localStorage.setItem("contractor_navigator_tenant_slug", "demo-tenant")
+    })
+    await page.goto("http://127.0.0.1:5179/users")
+    await page.getByText("Loading users and invitations...").waitFor({ state: "detached" })
+    let roleSelect = page.locator('select:has(option[value="subcontractor"])').first()
+    assert.equal(await roleSelect.locator('option[value="presentation"]').count(), 0)
+    invitationAvailable = true
+    await page.reload()
+    await page.getByText("Loading users and invitations...").waitFor({ state: "detached" })
+    roleSelect = page.locator('select:has(option[value="subcontractor"])').first()
+    assert.equal(await roleSelect.locator('option[value="presentation"]').count(), 1)
+    assert.equal(await roleSelect.locator('option[value="presentation"]').textContent(), "Presentation")
+    await roleSelect.selectOption("presentation")
+    await page.waitForTimeout(100)
+    assert.match(await page.evaluate(() => document.body.innerText), /Restricted to the single allowlisted Chairman test account\./)
+    persistedLanguage = "es"
+    await page.reload()
+    await page.waitForTimeout(100)
+    roleSelect = page.locator('select:has(option[value="subcontractor"])').first()
+    assert.equal(await roleSelect.locator('option[value="presentation"]').textContent(), "Presentación")
+    await roleSelect.selectOption("presentation")
+    await page.waitForTimeout(100)
+    assert.match(await page.evaluate(() => document.body.innerText), /Restringido a la única cuenta de prueba autorizada del presidente\./)
+    console.log("Presentation and invitation browser smoke PASS: seven read-only views, invitation UI gate, English/Spanish rendering, persistence and revocation")
     await page.close()
   } finally {
     await browser.close()

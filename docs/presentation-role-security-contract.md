@@ -16,4 +16,4 @@ Implementation boundary:
 - Session validation (`GET /auth/me`) and the user's own saved interface language (`PATCH /auth/me/language`) remain available.
 - The overview response is built from explicit job, customer, calendar, event, and document fields. It returns HMAC pseudonyms, allowlisted workflow categories, dates, and document status only.
 - SMS bodies, notes, event messages, calendar titles and locations, customer identity/contact fields, raw database IDs, document metadata, signatures, and storage URLs are withheld.
-- `PRESENTATION_INVITATIONS_ENABLED` defaults to disabled. Keep it unset until the security and regression suite passes.
+- Presentation invitations are disabled unless `PRESENTATION_INVITATIONS_ENABLED=true` and the singular `PRESENTATION_INVITATION_TEST_EMAIL` is set to the controlled Chairman test account. The server accepts Presentation invitations only for that exact address (case-insensitive). Never configure a list of external recipients.
