@@ -177,7 +177,7 @@ test("Presentation session gets a tenant projection, denies operations, and supp
   assert.equal(pashlocLogin.mfa_required, true)
   assert.equal(pashlocLogin.enrollment_required, true)
   assert.equal(pashlocLogin.token, undefined)
-  const enrollment = await post("/auth/restricted-enrollment/signed", { enrollmentToken: pashlocLogin.enrollmentToken }, phone)
+  const enrollment = await post("/auth/restricted-enrollment/signed", { enrollmentToken: pashlocLogin.enrollmentToken }, desktop)
   assert.equal(enrollment.statusCode, 200)
   assert.equal(typeof enrollment.json().oneTimeGrant, "string")
   await pool.query("update app_users set navigator_mfa_required=false where id=$1", [presenterId])
