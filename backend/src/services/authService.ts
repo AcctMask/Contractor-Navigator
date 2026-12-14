@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import { randomBytes, createHash, randomUUID } from "crypto"
 import { pool } from "../db/db"
+import { isPresentationInvitationEnabled, normalizeInvitationRole } from "./invitationRolePolicy"
 
 type AppUser = {
   id: number
@@ -233,9 +234,7 @@ function cleanMobilePhone(value: unknown) {
 }
 
 function cleanRole(value: unknown) {
-  const raw = String(value ?? "staff").trim().toLowerCase()
-  if (["admin", "sales", "manager", "staff", "subcontractor", "presentation"].includes(raw)) return raw
-  return ""
+  return normalizeInvitationRole(value)
 }
 
 async function logUserInvitationActivity(
@@ -371,7 +370,7 @@ export async function inviteUserByTenantSlug(
   const invitedByUserId = input.invited_by_user_id || null
 
   if (!role) throw new Error("Invalid user role")
-  if (role === "presentation") {
+  if (role === "presentation" && !isPresentationInvitationEnabled()) {
     throw new Error("Presentation invitations are disabled pending security verification")
   }
 

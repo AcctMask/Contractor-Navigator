@@ -6,6 +6,7 @@ import Fastify from "fastify"
 import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import { canonicalSignedApproval, type SignedApprovalContext } from "../src/services/pashlocSignedApprovalV1"
+import { enforcePresentationSession } from "../src/services/presentationAuthorization"
 
 // Fail before importing the real database module if this is not disposable loopback QA.
 assert.equal(process.env.NAVIGATOR_SIGNED_MFA_QA, "ephemeral")
@@ -16,24 +17,26 @@ assert.equal(db.pathname, "/pashloc_qa_ephemeral")
 assert.equal(process.env.JWT_SECRET, "synthetic-navigator-ci-only")
 
 const { pool } = await import("../src/db/db")
-const { acceptInvitation } = await import("../src/services/authService")
+const { acceptInvitation, getCurrentUserFromToken } = await import("../src/services/authService")
 const { registerAuthRoutes } = await import("../src/routes/auth")
 const { registerAdminRoutes } = await import("../src/routes/admin")
 const { registerCustomerRoutes } = await import("../src/routes/customers")
 const { registerCalendarRoutes } = await import("../src/routes/calendar")
 const inspectClaims = (token: string) => jwt.decode(token) as { sub: number; mfa_signed?: boolean }
 const app = Fastify({ logger: false })
+app.addHook("preHandler", async (request, reply) => enforcePresentationSession(request, reply, getCurrentUserFromToken))
 const desktop = "https://navigator.example.invalid"
 const phone = "https://pashloc.example.invalid"
 const password = "synthetic-password-qa-only"
 const signed = "signed@example.invalid"
 const staff = "staff@example.invalid"
 const owner = "owner@example.invalid"
+const presenter = "presenter@example.invalid"
 const slug = "qa-alpha"
 const secondSlug = "qa-bravo"
 const opaque = () => randomBytes(32).toString("base64url")
 const hash = (v: string) => createHash("sha256").update(v).digest("hex")
-let tenant: number, userId: number, staffId: number
+let tenant: number, userId: number, staffId: number, presenterId: number
 let preMfaToken: string
 const customers = new Map<string, number>()
 let keys: CryptoKeyPair, deviceId: string
@@ -119,12 +122,13 @@ before(async () => {
       [workspace.id, customer.id, name + "-job"])
   }
   const passwordHash = await bcrypt.hash(password, 4)
-  for (const email of [signed, staff, owner]) {
+  for (const email of [signed, staff, owner, presenter]) {
     const { rows: [actor] } = await pool.query(
       "insert into app_users(tenant_id,email,full_name,password_hash,role) values($1,$2,$2,$3,$4) returning id",
-      [tenant, email, passwordHash, email === owner ? "platform_owner" : "staff"])
+      [tenant, email, passwordHash, email === owner ? "platform_owner" : email === presenter ? "presentation" : "staff"])
     if (email === signed) userId = Number(actor.id)
     else if (email === staff) staffId = Number(actor.id)
+    else if (email === presenter) presenterId = Number(actor.id)
   }
   await registerAuthRoutes(app)
   await registerAdminRoutes(app)
@@ -143,6 +147,40 @@ test("optional MFA preserves existing password login and scoped CRM", async () =
   assert.equal((await get("/auth/me", response.json().token)).statusCode, 200)
   assert.equal((await get("/admin/jobs/" + slug, response.json().token)).statusCode, 200)
   // Existing operational job reads are not an MFA authorization boundary.
+})
+
+test("Presentation session gets a tenant projection, denies operations, and supports PashLoc revocation", async () => {
+  const loginResponse = await login(presenter)
+  assert.equal(loginResponse.statusCode, 200)
+  const token = loginResponse.json().token
+  assert.equal((await get("/auth/me", token)).json().user.role, "presentation")
+
+  const own = await get("/presentation/" + slug + "/overview", token)
+  assert.equal(own.statusCode, 200)
+  const serialized = JSON.stringify(own.json())
+  assert.equal(serialized.includes(slug + "-customer"), false)
+  assert.equal(serialized.includes(slug + "-job"), false)
+  assert.equal(serialized.includes(presenter), false)
+  assert.match(serialized, /Customer-[A-F0-9]{20}/)
+  assert.match(serialized, /Job-[A-F0-9]{20}/)
+  assert.equal((await get("/presentation/" + secondSlug + "/overview", token)).statusCode, 404)
+  assert.equal((await get("/admin/jobs/" + slug, token)).statusCode, 403)
+  assert.equal((await app.inject({ method: "POST", url: "/calendar/" + slug + "/events",
+    headers: { authorization: "Bearer " + token }, payload: {} })).statusCode, 403)
+
+  await pool.query("update app_users set is_active=false where id=$1", [presenterId])
+  assert.equal((await get("/presentation/" + slug + "/overview", token)).statusCode, 401)
+  await pool.query("update app_users set is_active=true,navigator_mfa_required=true,navigator_mfa_epoch=1 where id=$1", [presenterId])
+  assert.equal((await get("/auth/me", token)).statusCode, 401)
+
+  const pashlocLogin = (await login(presenter)).json()
+  assert.equal(pashlocLogin.mfa_required, true)
+  assert.equal(pashlocLogin.enrollment_required, true)
+  assert.equal(pashlocLogin.token, undefined)
+  const enrollment = await post("/auth/restricted-enrollment/signed", { enrollmentToken: pashlocLogin.enrollmentToken }, phone)
+  assert.equal(enrollment.statusCode, 200)
+  assert.equal(typeof enrollment.json().oneTimeGrant, "string")
+  await pool.query("update app_users set navigator_mfa_required=false where id=$1", [presenterId])
 })
 
 test("self-service enrollment only issues grants for the configured Navigator app", async () => {

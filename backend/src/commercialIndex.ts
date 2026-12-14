@@ -5,10 +5,15 @@ import multipart from "@fastify/multipart"
 import dotenv from "dotenv"
 
 import { commercialRoutes } from "./modules/commercial/routes"
+import { getCurrentUserFromToken } from "./services/authService"
+import { enforcePresentationSession } from "./services/presentationAuthorization"
 
 dotenv.config()
 
 const app = Fastify({ logger: true })
+
+app.addHook("preHandler", async (request: any, reply) =>
+  enforcePresentationSession(request, reply, getCurrentUserFromToken))
 
 await app.register(cors, { origin: true })
 await app.register(formbody)

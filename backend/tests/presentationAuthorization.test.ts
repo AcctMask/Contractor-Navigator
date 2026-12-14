@@ -23,7 +23,7 @@ function harness(role: string | Error, request = {
   }
 }
 
-test("Presentation bearer cannot reach read routes beyond auth session validation", async () => {
+test("Presentation bearer cannot reach unaudited read routes", async () => {
   const h = harness("presentation")
   await h.run()
   assert.equal(h.result().status, 403)
@@ -51,6 +51,26 @@ test("session validation remains available to Presentation users", async () => {
     headers: { authorization: "Bearer demo-token" },
     method: "GET",
     routeOptions: { url: "/auth/me" },
+  })
+  await h.run()
+  assert.equal(h.result().status, undefined)
+})
+
+test("only the audited presentation projection route is allowed", async () => {
+  const h = harness("presentation", {
+    headers: { authorization: "Bearer demo-token" },
+    method: "GET",
+    routeOptions: { url: "/presentation/:tenantSlug/overview" },
+  })
+  await h.run()
+  assert.equal(h.result().status, undefined)
+})
+
+test("Presentation users may persist their own interface language preference", async () => {
+  const h = harness("presentation", {
+    headers: { authorization: "Bearer demo-token" },
+    method: "PATCH",
+    routeOptions: { url: "/auth/me/language" },
   })
   await h.run()
   assert.equal(h.result().status, undefined)

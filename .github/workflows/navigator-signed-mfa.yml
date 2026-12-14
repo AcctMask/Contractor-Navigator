@@ -41,7 +41,14 @@ jobs:
             dashboard/package-lock.json
       - run: npm ci --no-audit
         working-directory: backend
-      - run: node --import tsx --test tests/pashlocSignedApprovalV1.test.ts tests/navigatorSignedMfa.integration.test.ts
+      - run: >-
+          node --import tsx --test
+          tests/pashlocSignedApprovalV1.test.ts
+          tests/navigatorSignedMfa.integration.test.ts
+          tests/presentationAuthorization.test.ts
+          tests/presentationAuthorizationRoutes.test.ts
+          tests/presentationProjection.test.ts
+          tests/invitationRolePolicy.test.ts
         working-directory: backend
   dashboard:
     runs-on: ubuntu-24.04
@@ -69,3 +76,4 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl --fail --silent --retry 10 --retry-connrefused http://127.0.0.1:5179/login > /dev/null
           node tests/navigatorSignedMfa.browser.cjs
+          node tests/presentation.browser.cjs

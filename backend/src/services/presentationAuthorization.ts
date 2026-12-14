@@ -26,7 +26,10 @@ export async function enforcePresentationSession(
   }
 
   const route = request.routeOptions.url || ""
-  if (actor.role === "presentation" && !(request.method === "GET" && route === "/auth/me")) {
+  const allowedGet = request.method === "GET" &&
+    (route === "/auth/me" || route === "/presentation/:tenantSlug/overview")
+  const allowedPreference = request.method === "PATCH" && route === "/auth/me/language"
+  if (actor.role === "presentation" && !allowedGet && !allowedPreference) {
     return reply.code(403).send({ ok: false, error: "Presentation access is read-only" })
   }
 }
