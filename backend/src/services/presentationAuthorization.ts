@@ -14,6 +14,7 @@ type ReplyLike = {
 // These handlers independently authenticate AA_ACTIVITY_GATEWAY_SECRET. Keep
 // this list exact: no integration path is exempt based on a prefix alone.
 const SERVICE_CREDENTIAL_ROUTES = new Set([
+  "GET /integrations/ops-intel/:tenantSlug/production-metrics.json",
   "GET /integrations/ops-intel/:tenantSlug/sms-metrics.json",
   "GET /integrations/ops-intel/:tenantSlug/business-performance-v2.json",
   "GET /integrations/ops-intel/:tenantSlug/crm-metrics.json",
@@ -70,3 +71,4 @@ export async function enforcePresentationSession(
     return reply.code(403).send({ ok: false, error: "Presentation access is read-only" })
   }
 }
+
