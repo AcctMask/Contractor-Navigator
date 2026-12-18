@@ -107,8 +107,8 @@ const definitions: Record<Key, { definition: string; source_evidence: string[] }
     source_evidence: ["job_document_packages.signed_at: retail_estimate or insurance_contract", "document_package_signed with original package type", "explicit contract_signed stage milestone"]
   },
   signed_contracts_not_started: {
-    definition: "Current signed or pre-production jobs with original-signature evidence and no subsequent recorded contract work start.",
-    source_evidence: ["original signature evidence", "current contract_signed/pre_production stage", "subsequent in_production/completed milestones"]
+    definition: "Current contract_signed or pre_production jobs; the stage establishes signed-unstarted status even without a signature timestamp, unless contradictory start or cancellation evidence exists.",
+    source_evidence: ["authoritative current contract_signed/pre_production stage", "original signatures where available", "subsequent in_production/completed milestones and cancellation/supersession evidence; tarp is EMS authorization, not original contract"]
   },
   jobs_invoiced: {
     definition: "Distinct jobs with first recorded invoiced milestone per identifiable work scope; a job counts at most once per window. Not collections.",
@@ -193,7 +193,7 @@ export function projectProductionMetrics(rows: EvidenceRow[], period: Period) {
     const signatureEvents = events.filter(e => e.kind === "document_package_signed" && original(e.package_type))
     // A staff-recorded contract_signed milestone is a recorded date (not a
     // claimed actual signature date). EMS signing does not enter this stage.
-    const manualSigns = milestone("contract_signed").filter(e => !tarp(e.job_type))
+    const manualSigns = milestone("contract_signed")
     const signs = [...packageSigns.map(p => at(p.signed_at)),
       ...signatureEvents.map(e => at(e.at)), ...manualSigns.map(e => at(e.at))]
     const signedAt = first(signs)
@@ -238,15 +238,16 @@ export function projectProductionMetrics(rows: EvidenceRow[], period: Period) {
 
     const inactive = excluded(stage) || excluded(row.contract_status)
     const onlyInactivePackages = packageSigns.length > 0 && packageSigns.every(p => excluded(p.status))
-    const activePackage = packageSigns.some(p => !excluded(p.status))
     if (!inactive && !onlyInactivePackages) {
       if (["contract_signed", "pre_production"].includes(stage)) {
-        const subsequentStart = finite(signedAt) && milestone("in_production").concat(milestone("completed"))
-          .some(e => at(e.at) >= signedAt)
-        if (finite(signedAt) && !subsequentStart &&
-            (!packages.length || activePackage || manualSigns.length || signatureEvents.length)) {
-          mark("signed_contracts_not_started", id, true)
-        } else mark("signed_contracts_not_started", id, false)
+        // Chairman-confirmed: current contract_signed/pre_production
+        // establishes signed, unstarted work. A dated signature is required
+        // only for weekly activity, not this current backlog. Tarp and
+        // tarp_complete are separate EMS milestones and never evidence of
+        // roofing commencement.
+        const contradictoryStart = milestone("in_production").concat(milestone("completed"))
+          .some(e => !finite(signedAt) || at(e.at) >= signedAt)
+        mark("signed_contracts_not_started", id, !contradictoryStart)
       } else if (finite(signedAt) && !["in_production", "completed"].includes(stage)) {
         // A tarp invoice or an ambiguous/reopened state does not prove that
         // a subsequent original contract started.
@@ -291,7 +292,7 @@ export function projectProductionMetrics(rows: EvidenceRow[], period: Period) {
     const uncertainty = []
     if (unknown) uncertainty.push("One or more candidate jobs lack attributable lifecycle, scope or date evidence; uncertain candidates may overlap confirmed jobs.")
     if (!isBacklog) uncertainty.push("Historical event completeness has not been reconciled; verified count is a lower bound, not an exhaustive total.")
-    if (isBacklog && rows.some(r => r.job_id)) uncertainty.push("Current backlog is evidence-qualified; absence of an invoice or start event alone is not proof of absence.")
+    if (key === "completed_jobs_awaiting_invoicing" && rows.some(r => r.job_id)) uncertainty.push("Current billing backlog is evidence-qualified; absence of an invoice event alone is not proof of absence.")
     if (end > snap && !isBacklog) uncertainty.push("Reporting period extends beyond the snapshot.")
     const incomplete = uncertainty.length > 0
     return [key, {
