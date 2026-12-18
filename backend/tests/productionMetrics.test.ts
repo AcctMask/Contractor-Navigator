@@ -61,6 +61,28 @@ test("a tarp installation prior to signing is not roofing commencement", () => {
   ])
   assert.equal(m.signed_contracts_not_started.verified_count, 1)
 })
+test("Chairman-confirmed stage semantics: current signed backlog does not require dated documents; tarp is EMS authorization only", () => {
+  const m = metrics([
+    row("signed", { stage: "contract_signed", job_type: "Roof" }),
+    row("pre-production", { stage: "pre_production", job_type: "Roof" }),
+    row("wa-signed", { stage: "tarp", job_type: "Tarp", events: [event("tarp", week, "Tarp")],
+      packages: [{package_type: "ems_tarp", status: "signed", signed_at: week}] })
+  ])
+  assert.equal(m.signed_contracts_not_started.verified_count, 2)
+  assert.equal(m.signed_contracts_not_started.status, "complete")
+  const tarpOnly = metrics([row("wa-only", { stage: "tarp", job_type: "Tarp" })])
+  assert.equal(tarpOnly.signed_contracts_not_started.verified_count, 0)
+  assert.equal(tarpOnly.signed_contracts_not_started.status, "complete")
+  assert.equal(m.contracts_signed.verified_count, null)
+  assert.equal(m.tarps_completed.verified_count, null)
+})
+test("dated contract_signed milestone counts as original contract even if a converted job still has tarp job type", () => {
+  const m = metrics([row("converted", { stage: "contract_signed", job_type: "Tarp",
+    events: [installed(earlier), event("contract_signed", week, "Tarp")] })])
+  assert.equal(m.contracts_signed.verified_count, 1)
+  assert.equal(m.signed_contracts_not_started.verified_count, 1)
+  assert.equal(m.tarps_completed.verified_count, null)
+})
 test("prior tarp invoicing does not eliminate roofing completion backlog", () => {
   const m = metrics([row("1", { stage: "completed", events: [
     installed(earlier), event("invoiced", "2026-11-21T12:00:00Z", "Tarp", "tarp_complete"),
