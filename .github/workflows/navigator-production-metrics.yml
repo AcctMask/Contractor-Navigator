@@ -1,0 +1,39 @@
+name: Navigator production metrics evidence
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/navigator-production-metrics.yml'
+permissions:
+  contents: read
+jobs:
+  production-metrics:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: navigator_test
+          POSTGRES_PASSWORD: disposable_test_only
+          POSTGRES_DB: navigator_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U navigator_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PRODUCTION_METRICS_TEST_DATABASE_URL: postgres://navigator_test:disposable_test_only@localhost:5432/navigator_test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx tsx --test tests/productionMetrics.test.ts tests/productionMetrics.postgres.test.ts tests/presentationAuthorization.test.ts

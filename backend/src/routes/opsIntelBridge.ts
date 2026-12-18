@@ -4,6 +4,7 @@ import { pool } from "../db/db"
 import { businessPerformanceV2Handler } from "./businessPerformanceV2"
 import { crmMetricsHandler } from "./reporting"
 import { smsOperationalMetricsHandler } from "./smsOperationalMetrics"
+import { createProductionMetricsHandler, productionMetricsPath } from "../services/productionMetrics"
 
 function safeEqual(left: string, right: string): boolean {
   const leftBuffer = Buffer.from(left)
@@ -62,6 +63,10 @@ async function getTenantBySlug(
 export async function registerOpsIntelBridgeRoutes(
   app: FastifyInstance
 ) {
+  app.get(productionMetricsPath, createProductionMetricsHandler(
+    (sql, params) => pool.query(sql, params), requireOpsIntelService
+  ))
+
   app.get(
     "/integrations/ops-intel/:tenantSlug/sms-metrics.json",
     async (request: any, reply) => {
@@ -202,3 +207,4 @@ export async function registerOpsIntelBridgeRoutes(
     }
   )
 }
+
