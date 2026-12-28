@@ -63,3 +63,69 @@ assert.equal(AA_EMAIL_FROM, "Actual Assistant <support@actualassistance.com>")
 assert.equal(AA_REPLY_TO, "support@actualassistance.com")
 assert.ok(queue.includes("await sendTenantSMS(tenantSlug,"), "scheduler SMS selects tenant sender")
 console.log("PASS tenant communication identity and fail-closed routing")
+
+
+import { resolveCommunicationTenantSlug } from "../src/services/tenantCommunicationIdentity"
+import { detectExplicitHumanRequest, callbackIsDeclined, runExplicitHumanHandoff } from "../src/services/inboundHumanRequest"
+
+const lookupCalls: string[] = []
+const lookup = async (id: string) => {
+  lookupCalls.push(id)
+  return ({ "1": "g2g-roofing", "2": "actual-assistant-llc", "3": "unconfigured", "9007199254740993": "actual-assistant-llc" } as Record<string, string>)[id]
+}
+for (const [id, slug] of [[1, "g2g-roofing"], ["1", "g2g-roofing"], [2, "actual-assistant-llc"], ["2", "actual-assistant-llc"], ["9007199254740993", "actual-assistant-llc"]] as const) {
+  assert.equal(await resolveCommunicationTenantSlug(id, lookup), slug)
+}
+assert.deepEqual(lookupCalls, ["1", "1", "2", "2", "9007199254740993"])
+assert.equal(await resolveCommunicationTenantSlug("g2g-roofing", lookup), "g2g-roofing")
+assert.equal(await resolveCommunicationTenantSlug("actual-assistant-llc", lookup), "actual-assistant-llc")
+for (const invalid of ["unconfigured", "", "0", "01", "1 OR 1=1", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "3", 99]) {
+  await assert.rejects(() => resolveCommunicationTenantSlug(invalid, lookup))
+}
+await assert.rejects(() => resolveCommunicationTenantSlug("2", async () => { throw new Error("database offline") }))
+for (const tenant of ["actual-assistant-llc", "g2g-roofing"]) {
+  for (const message of ["can someone call me?", "can some call me?", "Please call me", "Could you phone me?", "Can I speak to a human?", "I need a callback", "call back"]) {
+    assert.equal(detectExplicitHumanRequest(tenant, message), "callback_request", message)
+  }
+  for (const message of ["Don't call me", "Please do not call me", "I'll call back", "No callback", "I just have a question"]) {
+    assert.equal(detectExplicitHumanRequest(tenant, message), null, message)
+  }
+}
+for (const message of ["I'd like a demo", "I’d like a demonstration", "Could I schedule a demo?", "demo please", "Can I see a demo?"]) {
+  assert.equal(detectExplicitHumanRequest("actual-assistant-llc", message), "demo_request", message)
+  assert.equal(detectExplicitHumanRequest("g2g-roofing", message), null, message)
+}
+for (const message of ["I don't want a demo", "I already saw a demo", "I don't need a demonstration"]) {
+  assert.equal(detectExplicitHumanRequest("actual-assistant-llc", message), null, message)
+}
+assert.equal(callbackIsDeclined("Don't call me"), true)
+
+for (const previouslyPaused of [true, false]) {
+  for (const providerFailure of [true, false]) {
+    const calls: string[] = []
+    const outcome = await runExplicitHumanHandoff({
+      pause: async () => { calls.push("pause"); return !previouslyPaused },
+      recordSignal: async () => { calls.push("signal") },
+      notify: async () => {
+        calls.push("notify")
+        if (providerFailure) throw new Error("provider offline")
+        return { email: { ok: true } }
+      },
+      recordAlert: async result => {
+        calls.push("alert outcome")
+        assert.equal("error" in result, providerFailure)
+      },
+      acknowledge: async () => { calls.push("ack") },
+    })
+    assert.equal(outcome.newlyPaused, !previouslyPaused)
+    assert.deepEqual(calls, ["pause", "signal", "notify", "alert outcome", ...(!previouslyPaused ? ["ack"] : [])])
+  }
+}
+const inbound = engine.slice(engine.indexOf("export async function handleInboundMessageByTenantSlug"))
+assert.ok(inbound.indexOf("detectExplicitHumanRequest(tenantSlug, trimmed)") >= 0)
+assert.ok(inbound.indexOf("detectExplicitHumanRequest(tenantSlug, trimmed)") < inbound.indexOf("if (currentJob.bot_paused)"))
+assert.ok(inbound.includes("notify: () => sendBuyingSignalAlerts(currentJob"))
+assert.ok(inbound.includes("where tenant_id = $1 and id = $2 and bot_paused is not true"))
+assert.ok(inbound.includes("where tenant_id = $1 and job_id = $2 and status = 'pending'"))
+assert.ok(inbound.includes("if (!replyPhone || await isPhoneDnc(tenantId, replyPhone)) return"))
+console.log("PASS bigint tenant lookup, explicit human requests, pause before alert, provider failure and existing pause preservation")
