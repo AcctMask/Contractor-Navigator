@@ -1,6 +1,7 @@
 import { pool } from "../db/db"
 import { countCompletedAiFollowups } from "./followupProgress"
-import { sendSMS } from "./twilioService"
+import { sendTenantSMS, sendTenantAlertEmail, communicationTenantSlug } from "./tenantCommunicationService"
+import { tenantCommunicationIdentity, tenantOwnerEmail } from "./tenantCommunicationIdentity"
 
 async function setConversationMemory(
   tenantId: number,
@@ -40,7 +41,6 @@ async function setConversationMemory(
   )
 }
 
-import { sendAlertEmail } from "./emailService"
 import {
   getDeveloperSettingsByTenantSlug,
   getStageFollowupConfig,
@@ -76,7 +76,7 @@ async function pauseAiFollowupForDeliveryFailure(
 async function notifySmsDeliveryHalt(tenantId: number, jobId: number, targets: AlertTargets, reason: string) {
   if (!targets.alert_email_to) return
   try {
-    await sendAlertEmail(
+    await sendTenantAlertEmail(tenantId,
       targets.alert_email_to,
       `Navigator AI follow-up paused — Job #${jobId}`,
       `Automated customer SMS follow-up was safely paused.\n\nTenant ID: ${tenantId}\nJob ID: ${jobId}\nReason: ${reason}\n\nReview in Navigator before manually re-enabling automation.`
@@ -476,7 +476,11 @@ function firstNonEmpty(...values: Array<string | null | undefined>) {
   return null
 }
 
-function resolveAlertTargets(settings: Partial<DevSettings> | null | undefined): AlertTargets {
+async function resolveAlertTargets(tenant: string | number, settings: Partial<DevSettings> | null | undefined): Promise<AlertTargets> {
+  const slug = await communicationTenantSlug(tenant)
+  if (tenantCommunicationIdentity(slug) === "aa") {
+    return { alert_sms_to: normalizePhone(settings?.alert_sms_to), alert_email_to: tenantOwnerEmail(slug, null) }
+  }
   const alert_sms_to = normalizePhone(
     firstNonEmpty(
       settings?.alert_sms_to,
@@ -941,7 +945,7 @@ async function maybeRecordAndRouteWaUtc(
 
   if (alertTargets.alert_sms_to) {
     try {
-      smsResult = await sendSMS(
+      smsResult = await sendTenantSMS(tenantId,
         alertTargets.alert_sms_to,
         alert
       )
@@ -954,7 +958,7 @@ async function maybeRecordAndRouteWaUtc(
 
   if (alertTargets.alert_email_to) {
     try {
-      emailResult = await sendAlertEmail(
+      emailResult = await sendTenantAlertEmail(tenantId,
         alertTargets.alert_email_to,
         `UTC — Emergency Tarp Authorization — ${job.customer_name || `Job #${jobId}`}`,
         alert
@@ -1505,7 +1509,7 @@ async function sendAutoClassificationReply(
   )
 
   try {
-    const sms = await sendSMS(
+    const sms = await sendTenantSMS(tenantSlug,
       phone,
       replyMessage,
       tenantSlug === "actual-assistant-llc" ? replyFrom : null
@@ -1603,7 +1607,7 @@ async function sendBuyingSignalAlerts(
   settings: DevSettings,
   callbackNumber: string | null
 ) {
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(job.tenant_id, settings)
 
 
   const summary = buildDispatcherSummary("BUYING SIGNAL DISPATCH SUMMARY", job, {
@@ -1636,7 +1640,7 @@ async function sendBuyingSignalAlerts(
 
   if (alertTargets.alert_sms_to) {
     try {
-      smsResult = await sendSMS(alertTargets.alert_sms_to, ownerSms)
+      smsResult = await sendTenantSMS(job.tenant_id, alertTargets.alert_sms_to, ownerSms)
     } catch (err: any) {
       smsResult = { error: err?.message || String(err) }
     }
@@ -1646,7 +1650,7 @@ async function sendBuyingSignalAlerts(
 
   if (alertTargets.alert_email_to) {
     try {
-      emailResult = await sendAlertEmail(
+      emailResult = await sendTenantAlertEmail(job.tenant_id,
         alertTargets.alert_email_to,
         `Buying signal: ${job.customer_name || `Job #${job.id}`}`,
         summary.email
@@ -1674,7 +1678,7 @@ async function sendFrustratedCustomerAlert(
   callbackNumber: string | null
 ) {
   const alertTargets =
-    resolveAlertTargets(settings)
+    await resolveAlertTargets(job.tenant_id, settings)
 
   const summary =
     buildDispatcherSummary(
@@ -1708,7 +1712,7 @@ async function sendFrustratedCustomerAlert(
   if (alertTargets.alert_sms_to) {
     try {
       smsResult =
-        await sendSMS(
+        await sendTenantSMS(job.tenant_id,
           alertTargets.alert_sms_to,
           ownerSms
         )
@@ -1730,7 +1734,7 @@ async function sendFrustratedCustomerAlert(
   if (alertTargets.alert_email_to) {
     try {
       emailResult =
-        await sendAlertEmail(
+        await sendTenantAlertEmail(job.tenant_id,
           alertTargets.alert_email_to,
           `Frustrated customer: ${
             job.customer_name ||
@@ -1772,7 +1776,7 @@ async function sendActionAlert(
   callbackNumber: string | null,
   channel: "sms" | "voice"
 ) {
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(job.tenant_id, settings)
 
   const nextActionMap: Record<string, string> = {
     estimate_request: "Call customer and schedule estimate / inspection.",
@@ -1806,7 +1810,7 @@ async function sendActionAlert(
 
   if (false && alertTargets.alert_sms_to) {
     try {
-      smsResult = await sendSMS(alertTargets.alert_sms_to, summary.sms)
+      smsResult = await sendTenantSMS(job.tenant_id, alertTargets.alert_sms_to, summary.sms)
     } catch (err: any) {
       smsResult = { error: err?.message || String(err) }
     }
@@ -1816,7 +1820,7 @@ async function sendActionAlert(
 
   if (alertTargets.alert_email_to) {
     try {
-      emailResult = await sendAlertEmail(
+      emailResult = await sendTenantAlertEmail(job.tenant_id,
         alertTargets.alert_email_to,
         `Action needed: ${classification} - ${job.customer_name || `Job #${job.id}`}`,
         summary.email
@@ -1837,7 +1841,7 @@ async function sendActionAlert(
 }
 
 async function sendNewLeadAlert(job: JobRow, settings: DevSettings, callbackNumber: string | null) {
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(job.tenant_id, settings)
 
   const summary = buildDispatcherSummary("NEW LEAD DISPATCH SUMMARY", job, {
     callbackNumber,
@@ -1856,7 +1860,7 @@ async function sendNewLeadAlert(job: JobRow, settings: DevSettings, callbackNumb
 
   if (false && alertTargets.alert_sms_to) {
     try {
-      smsResult = await sendSMS(alertTargets.alert_sms_to, summary.sms)
+      smsResult = await sendTenantSMS(job.tenant_id, alertTargets.alert_sms_to, summary.sms)
     } catch (err: any) {
       smsResult = { error: err?.message || String(err) }
     }
@@ -1866,7 +1870,7 @@ async function sendNewLeadAlert(job: JobRow, settings: DevSettings, callbackNumb
 
   if (alertTargets.alert_email_to) {
     try {
-      emailResult = await sendAlertEmail(
+      emailResult = await sendTenantAlertEmail(job.tenant_id,
         alertTargets.alert_email_to,
         `New lead: ${job.customer_name || `Job #${job.id}`}`,
         summary.email
@@ -1887,7 +1891,7 @@ async function sendNewLeadAlert(job: JobRow, settings: DevSettings, callbackNumb
 }
 
 async function sendNewEstimateAlert(job: JobRow, settings: DevSettings, callbackNumber: string | null) {
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(job.tenant_id, settings)
 
   const summary = buildDispatcherSummary("NEW ESTIMATE DISPATCH SUMMARY", job, {
     callbackNumber,
@@ -1947,7 +1951,7 @@ async function sendNewEstimateAlert(job: JobRow, settings: DevSettings, callback
 
   if (false && alertTargets.alert_sms_to) {
     try {
-      smsResult = await sendSMS(alertTargets.alert_sms_to, summary.sms)
+      smsResult = await sendTenantSMS(job.tenant_id, alertTargets.alert_sms_to, summary.sms)
     } catch (err: any) {
       smsResult = { error: err?.message || String(err) }
     }
@@ -1957,7 +1961,7 @@ async function sendNewEstimateAlert(job: JobRow, settings: DevSettings, callback
 
   if (alertTargets.alert_email_to) {
     try {
-      emailResult = await sendAlertEmail(
+      emailResult = await sendTenantAlertEmail(job.tenant_id,
         alertTargets.alert_email_to,
         `New estimate: ${job.customer_name || `Job #${job.id}`}`,
         summary.email
@@ -1980,7 +1984,7 @@ async function sendNewEstimateAlert(job: JobRow, settings: DevSettings, callback
 export async function queueAiFollowupByTenantSlug(tenantSlug: string, jobId: number) {
   const tenantId = await getTenantIdBySlug(tenantSlug)
   const settings = await getDeveloperSettingsByTenantSlug(tenantSlug)
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(tenantSlug, settings)
   const job = await getJob(tenantId, jobId)
 
   if (job.bot_paused) {
@@ -2284,7 +2288,7 @@ export async function queueAiFollowupByTenantSlug(tenantSlug: string, jobId: num
 
   try {
     const sms =
-      await sendSMS(
+      await sendTenantSMS(tenantSlug,
         callbackNumber,
         outboundMessage
       )
@@ -2630,7 +2634,7 @@ export async function handleInboundMessageByTenantSlug(
 ) {
   const tenantId = await getTenantIdBySlug(tenantSlug)
   const settings = await getDeveloperSettingsByTenantSlug(tenantSlug)
-  const alertTargets = resolveAlertTargets(settings)
+  const alertTargets = await resolveAlertTargets(tenantSlug, settings)
   const job = await getJob(tenantId, jobId)
 
   // Archived jobs are closed to automated inbound conversations. An external
@@ -2814,7 +2818,7 @@ export async function handleInboundMessageByTenantSlug(
     if (callbackNumber) {
       try {
         const sms =
-          await sendSMS(callbackNumber, apology, replyFrom)
+          await sendTenantSMS(tenantSlug, callbackNumber, apology, replyFrom)
 
         apologyResult = {
           sent: true,
@@ -3070,7 +3074,7 @@ export async function handleInboundMessageByTenantSlug(
         ? `Hi ${String(job.customer_name || "there").trim().split(/\s+/)[0]} — got your message. Briefly, what do you need help with? For example: roof leak, estimate, inspection, tarp, repair, or insurance claim.`
         : "Got it — what’s your full name?"
 
-      await sendSMS(callbackNumber, question, replyFrom)
+      await sendTenantSMS(tenantSlug, callbackNumber, question, replyFrom)
 
       await addTimelineEvent(
         tenantId,
@@ -3122,7 +3126,7 @@ export async function handleInboundMessageByTenantSlug(
 
     if (alertTargets.alert_sms_to) {
       try {
-        intakeSmsResult = await sendSMS(alertTargets.alert_sms_to, intakeAlertText)
+        intakeSmsResult = await sendTenantSMS(tenantSlug, alertTargets.alert_sms_to, intakeAlertText)
       } catch (err: any) {
         intakeSmsResult = { error: err?.message || String(err) }
       }
@@ -3130,7 +3134,7 @@ export async function handleInboundMessageByTenantSlug(
 
     if (alertTargets.alert_email_to) {
       try {
-        intakeEmailResult = await sendAlertEmail(
+        intakeEmailResult = await sendTenantAlertEmail(tenantSlug,
           alertTargets.alert_email_to,
           `SMS intake complete: ${updatedJob.customer_name || `Job #${jobId}`}`,
           intakeAlertText
@@ -3174,7 +3178,7 @@ export async function handleInboundMessageByTenantSlug(
         tenantSlug
       )
 
-    await sendSMS(
+    await sendTenantSMS(tenantSlug,
       callbackNumber,
       `Thanks — we received your information and someone from ${intakeTenantDisplayName} will follow up.`
     )
@@ -3208,7 +3212,7 @@ export async function handleInboundMessageByTenantSlug(
 
       const nextQuestion = "Thanks — what’s the property address or ZIP?"
 
-      await sendSMS(callbackNumber, nextQuestion, replyFrom)
+      await sendTenantSMS(tenantSlug, callbackNumber, nextQuestion, replyFrom)
 
       await addTimelineEvent(
         tenantId,
@@ -3250,7 +3254,7 @@ export async function handleInboundMessageByTenantSlug(
     const nextQuestion =
       "Thanks — briefly, what do you need help with? For example: roof leak, estimate, inspection, tarp, repair, or insurance claim."
 
-    await sendSMS(callbackNumber, nextQuestion, replyFrom)
+    await sendTenantSMS(tenantSlug, callbackNumber, nextQuestion, replyFrom)
 
     await addTimelineEvent(
       tenantId,
@@ -3454,7 +3458,7 @@ export async function handleInboundMessageByTenantSlug(
         `Next: Review this customer response and reply if needed.`
 
       const customerReplyEmailResult = alertTargets.alert_email_to
-        ? await sendAlertEmail(
+        ? await sendTenantAlertEmail(tenantSlug,
             alertTargets.alert_email_to,
             `Customer response: ${job.customer_name || `Job #${jobId}`}`,
             customerReplyAlertText
@@ -3484,7 +3488,7 @@ export async function handleInboundMessageByTenantSlug(
     let salesReplyError: string | null = null
 
     try {
-      sms = await sendSMS(callbackNumber, salesIntentReply, replyFrom)
+      sms = await sendTenantSMS(tenantSlug, callbackNumber, salesIntentReply, replyFrom)
     } catch (error: any) {
       salesReplyError = error?.message || String(error)
     }
@@ -3505,7 +3509,7 @@ export async function handleInboundMessageByTenantSlug(
 
       if (alertTargets.alert_sms_to) {
         try {
-          escalationSms = await sendSMS(alertTargets.alert_sms_to, escalationText)
+          escalationSms = await sendTenantSMS(tenantSlug, alertTargets.alert_sms_to, escalationText)
         } catch (error: any) {
           escalationSms = { error: error?.message || String(error) }
         }
@@ -3513,7 +3517,7 @@ export async function handleInboundMessageByTenantSlug(
 
       if (alertTargets.alert_email_to) {
         try {
-          escalationEmail = await sendAlertEmail(
+          escalationEmail = await sendTenantAlertEmail(tenantSlug,
             alertTargets.alert_email_to,
             `Urgent SMS response failure: Job #${jobId}`,
             escalationText
@@ -3780,7 +3784,7 @@ export async function handleInboundMessageByTenantSlug(
 
     if (alertTargets.alert_email_to) {
       try {
-        customerReplyEmailResult = await sendAlertEmail(
+        customerReplyEmailResult = await sendTenantAlertEmail(tenantSlug,
           alertTargets.alert_email_to,
           `Customer response: ${job.customer_name || `Job #${jobId}`}`,
           customerReplyAlertText
@@ -3856,7 +3860,7 @@ export async function handleInboundMessageByTenantSlug(
 
     if (alertTargets.alert_sms_to) {
       try {
-        escalationSms = await sendSMS(alertTargets.alert_sms_to, escalationText)
+        escalationSms = await sendTenantSMS(tenantSlug, alertTargets.alert_sms_to, escalationText)
       } catch (error: any) {
         escalationSms = { error: error?.message || String(error) }
       }
@@ -3864,7 +3868,7 @@ export async function handleInboundMessageByTenantSlug(
 
     if (alertTargets.alert_email_to) {
       try {
-        escalationEmail = await sendAlertEmail(
+        escalationEmail = await sendTenantAlertEmail(tenantSlug,
           alertTargets.alert_email_to,
           `SMS acknowledgment failed: Job #${jobId}`,
           escalationText

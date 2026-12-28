@@ -5,7 +5,7 @@ import fs from "fs"
 import path from "path"
 import { pipeline } from "stream/promises"
 import { randomUUID } from "crypto"
-import { sendSMS } from "../services/twilioService"
+import { sendTenantSMS } from "../services/tenantCommunicationService"
 import { translateIncomingWorkforceMessage } from "../services/workforceTranslation"
 import { getCurrentUserFromToken } from "../services/authService"
 import { ensureWorkforceCrewTables } from "../services/workforceCrewSchema"
@@ -2575,7 +2575,7 @@ export async function registerJobAssetsRoutes(app: FastifyInstance) {
           ok:false,error:"Recipient not authorized or phone unavailable"
         })
 
-      const sms=await sendSMS(String(phone),message)
+      const sms=await sendTenantSMS(tenantId,String(phone),message)
       const note=await pool.query(
         `insert into timeline_events
           (tenant_id,job_id,kind,message,meta,created_at)

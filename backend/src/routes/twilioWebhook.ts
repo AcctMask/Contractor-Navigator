@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify"
 import { pool } from "../db/db"
 import { sendSMS } from "../services/twilioService"
+import { sendTenantSMS, sendTenantAlertEmail } from "../services/tenantCommunicationService"
+import { AA_SMS_FROM, tenantOwnerEmail } from "../services/tenantCommunicationIdentity"
 import {
   composeNavigatorCandidate,
   submitNavigatorObservation,
@@ -102,7 +104,7 @@ const VOICE_NAME = "Polly.Joanna"
 const VOICE_LANGUAGE = "en-US"
 
 const G2G_VOICE_NUMBER = "+18557663246"
-const AA_VOICE_NUMBER = "+17274964442"
+const AA_VOICE_NUMBER = AA_SMS_FROM
 
 function resolveInboundVoiceTenant(to: string | null) {
   const normalizedTo = normalizePhone(to)
@@ -1139,7 +1141,7 @@ async function sendPostCallFollowupText(
 
   const smsText = `${finalMessage} You can reply here with any updates or questions.`
 
-  await sendSMS(callbackNumber, smsText)
+  await sendTenantSMS(tenantId, callbackNumber, smsText)
 
   await addTimelineEvent(
     tenantId,
@@ -1330,22 +1332,21 @@ async function registerTwilioWebhook(app: FastifyInstance) {
 
       const { getDeveloperSettingsByTenantSlug } =
         await import("../services/devSettingsService")
-      const { sendAlertEmail } = await import("../services/emailService")
 
       const settings = await getDeveloperSettingsByTenantSlug(tenantSlug)
-      const alertEmail = String(
+      const alertEmail = tenantOwnerEmail(tenantSlug, String(
         settings.alert_email_to ||
         process.env.ALERT_EMAIL_TO ||
         process.env.ESCALATION_EMAIL_TO ||
         ""
-      ).trim()
+      ).trim())
 
       let emailSent = false
       let acknowledgmentSent = false
 
       if (alertEmail) {
         try {
-          await sendAlertEmail(
+          await sendTenantAlertEmail(tenantSlug,
             alertEmail,
             "Customer SMS needs attention — unmatched phone",
             `Customer phone: ${from}\\nMessage: ${message}\\nAction: Contact customer and identify the correct job.`
@@ -1361,7 +1362,7 @@ async function registerTwilioWebhook(app: FastifyInstance) {
       try {
         await sendSMS(
           from,
-          "Thanks for contacting Good2Go Roofing. We received your message and will have someone follow up.",
+          `Thanks for contacting ${tenantSlug === "actual-assistant-llc" ? "Actual Assistant" : "Good2Go Roofing"}. We received your message and will have someone follow up.`,
           to
         )
         acknowledgmentSent = true
