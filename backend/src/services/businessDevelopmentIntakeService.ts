@@ -1,5 +1,5 @@
 import { pool } from "../db/db"
-import { sendAlertEmail } from "./emailService"
+import { sendAlertEmail, sendActualAssistantNavigatorEmail } from "./emailService"
 
 export type BusinessDevelopmentSource =
   | "manual_office_entry"
@@ -162,9 +162,17 @@ async function notifyStaff(
   result: IntakeResult,
   input: BusinessDevelopmentIntakeInput
 ) {
-  const recipient =
-    clean(process.env.G2G_GMAIL_TO) ||
-    clean(process.env.ALERT_EMAIL_TO)
+  // The AA website demo belongs to AA, never the Good2Go office inbox.
+  // Match both the tenant and the established website intake provenance.
+  const isActualAssistantDemo =
+    input.tenantSlug === "actual-assistant-llc" &&
+    input.source === "manual_office_entry" &&
+    clean(input.sourceDetail) === "Website Demo Request"
+
+  const recipient = isActualAssistantDemo
+    ? "actualassistant.ai@gmail.com"
+    : clean(process.env.G2G_GMAIL_TO) ||
+      clean(process.env.ALERT_EMAIL_TO)
 
   if (!recipient) {
     console.warn(
@@ -208,6 +216,15 @@ async function notifyStaff(
     `Property: ${address}`,
     `Notes: ${clean(input.notes) || "None"}`,
   ].join("\n")
+
+  if (isActualAssistantDemo) {
+    return sendActualAssistantNavigatorEmail({
+      to: recipient,
+      subject: `Business Opportunity: ${customerName}`,
+      heading: "Website Demo Request",
+      lines: text.split("\n"),
+    })
+  }
 
   return sendAlertEmail(
     recipient,
