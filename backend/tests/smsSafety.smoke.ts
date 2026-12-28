@@ -46,3 +46,20 @@ assert.ok(stats.includes("f.meta->>'sms_retry_policy' = $5"), "historic failures
 assert.ok(stats.includes("s.kind = 'ai_message_sent'"), "successful send resets streak")
 assert.ok(SMS_RETRY_POLICY_VERSION)
 console.log("PASS SMS policy and source-level protections (no network or database)")
+
+import { tenantCommunicationIdentity, tenantSmsFrom, tenantOwnerEmail, AA_EMAIL_FROM, AA_REPLY_TO } from "../src/services/tenantCommunicationIdentity"
+
+assert.equal(tenantSmsFrom("actual-assistant-llc"), "+17274964442")
+assert.equal(tenantSmsFrom("actual-assistant-llc", "+17274964442"), "+17274964442")
+assert.equal(tenantSmsFrom("g2g-roofing"), null, "preserve configured Good2Go transport")
+assert.equal(tenantSmsFrom("g2g-roofing", "+18557663246"), "+18557663246")
+assert.throws(() => tenantSmsFrom("actual-assistant-llc", "+18557663246"))
+assert.throws(() => tenantSmsFrom("g2g-roofing", "+17274964442"))
+assert.throws(() => tenantCommunicationIdentity("unconfigured"))
+assert.throws(() => tenantCommunicationIdentity(""))
+assert.equal(tenantOwnerEmail("actual-assistant-llc", "legacy@example.invalid"), "actualassistant.ai@gmail.com")
+assert.equal(tenantOwnerEmail("g2g-roofing", "legacy@example.invalid"), "legacy@example.invalid")
+assert.equal(AA_EMAIL_FROM, "Actual Assistant <support@actualassistance.com>")
+assert.equal(AA_REPLY_TO, "support@actualassistance.com")
+assert.ok(queue.includes("await sendTenantSMS(tenantSlug,"), "scheduler SMS selects tenant sender")
+console.log("PASS tenant communication identity and fail-closed routing")

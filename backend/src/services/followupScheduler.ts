@@ -7,7 +7,8 @@ import {
 import { AI_FOLLOWUP_PROGRESS_KIND } from "./followupProgress"
 import { getSmsFailureStreak } from "./smsDeliveryStats"
 import { getSmsRetryCooldownMs, isSmsRetryExhausted } from "./smsDeliveryPolicy"
-import { sendAlertEmail } from "./emailService"
+import { sendTenantAlertEmail } from "./tenantCommunicationService"
+import { tenantOwnerEmail } from "./tenantCommunicationIdentity"
 import {
   reportNavigatorFailure,
   reportNavigatorRecovery,
@@ -253,10 +254,8 @@ async function maybeSendAaDemoProposalReminder(
       job.tenant_slug
     )
 
-  const alertEmail =
-    String(
-      settings.alert_email_to || ""
-    ).trim()
+  const alertEmail = tenantOwnerEmail(job.tenant_slug,
+    String(settings.alert_email_to || "").trim())
 
   if (!alertEmail) {
     console.warn(
@@ -281,7 +280,7 @@ async function maybeSendAaDemoProposalReminder(
     `When you have sent it, move the prospect to Proposal Sent so the Proposal Sent follow-up sequence begins.\n\n` +
     `Navigator has not changed the prospect's stage automatically.`
 
-  await sendAlertEmail(
+  await sendTenantAlertEmail(job.tenant_slug,
     alertEmail,
     subject,
     message

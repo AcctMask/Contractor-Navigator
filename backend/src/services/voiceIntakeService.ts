@@ -1,8 +1,8 @@
 import { pool } from "../db/db"
 import { getDeveloperSettingsByTenantSlug } from "./devSettingsService"
 import { getTenantConversationProfileBySlug } from "./companyDnaRuntimeService"
-import { sendSMS } from "./twilioService"
-import { sendAlertEmail } from "./emailService"
+import { sendTenantSMS, sendTenantAlertEmail } from "./tenantCommunicationService"
+import { tenantCommunicationIdentity, tenantOwnerEmail } from "./tenantCommunicationIdentity"
 import {
   createLeadFromInboundCallByTenantSlug,
   getTenantIdBySlug,
@@ -888,7 +888,8 @@ export async function sendVoiceIntakeAlert(tenantSlug: string, jobId: number) {
   let smsResult: any = null
   let emailResult: any = null
 
-  const alertSmsTo =
+  const isAa = tenantCommunicationIdentity(tenantSlug) === "aa"
+  const alertSmsTo = isAa ? (settings.alert_sms_to || "") :
     settings.alert_sms_to ||
     process.env.ALERT_SMS_TO ||
     process.env.ESCALATION_SMS_TO ||
@@ -929,7 +930,7 @@ export async function sendVoiceIntakeAlert(tenantSlug: string, jobId: number) {
         ? process.env.AA_EMERGENCY_NOTIFICATION_TO
         : undefined
 
-  const alertEmailTo =
+  const alertEmailTo = isAa ? tenantOwnerEmail(tenantSlug, null)! :
     emergencyRecipient?.trim() ||
     tenantIdentityEmail ||
     settings.alert_email_to ||
@@ -940,13 +941,13 @@ export async function sendVoiceIntakeAlert(tenantSlug: string, jobId: number) {
     "good2goroofingandconstruction@gmail.com"
 
   try {
-    smsResult = await sendSMS(alertSmsTo, smsBody)
+    smsResult = alertSmsTo ? await sendTenantSMS(tenantSlug, alertSmsTo, smsBody) : { skipped: true, reason: "missing_alert_sms_to" }
   } catch (err: any) {
     smsResult = { error: err?.message || String(err) }
   }
 
   try {
-    emailResult = await sendAlertEmail(alertEmailTo, emailSubject, emailBody)
+    emailResult = await sendTenantAlertEmail(tenantSlug, alertEmailTo, emailSubject, emailBody)
   } catch (err: any) {
     emailResult = { error: err?.message || String(err) }
   }
