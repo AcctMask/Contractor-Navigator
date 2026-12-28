@@ -2,6 +2,7 @@ import { pool } from "../db/db"
 import { countCompletedAiFollowups } from "./followupProgress"
 import { sendTenantSMS, sendTenantAlertEmail, communicationTenantSlug } from "./tenantCommunicationService"
 import { tenantCommunicationIdentity, tenantOwnerEmail } from "./tenantCommunicationIdentity"
+import { callbackIsDeclined, detectExplicitHumanRequest, runExplicitHumanHandoff } from "./inboundHumanRequest"
 
 async function setConversationMemory(
   tenantId: number,
@@ -426,7 +427,7 @@ function detectSalesIntent(message: string) {
 
   if (text.includes("too expensive") || text.includes("price is high") || text.includes("cheaper") || text.includes("lower price") || text.includes("better price")) return "pricing_objection"
 
-  if (text.includes("call me") || text.includes("call back") || text.includes("please call") || text.includes("can you call")) return "callback_request"
+  if (!callbackIsDeclined(text) && (text.includes("call me") || text.includes("call back") || text.includes("please call") || text.includes("can you call"))) return "callback_request"
 
   if (text.includes("send contract") || text.includes("send paperwork") || text.includes("where do i sign") || text.includes("ready to sign") || text.includes("move forward")) return "contract_request"
 
@@ -1066,7 +1067,7 @@ function detectBuyingSignals(message: string) {
   const negativeProceed = /\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|no longer|cannot|can't|won't|wouldn't)\s+(?:really\s+)?(?:want|wish|intend|plan|like)\s+to\s+(?:go ahead|proceed|move forward|start|begin|sign)\b/i
   if (negativeReadiness.test(normalized) || negativeProceed.test(normalized)) return []
 
-  const matches = BUYING_SIGNAL_PATTERNS.filter((pattern) => normalized.includes(pattern))
+  const matches = BUYING_SIGNAL_PATTERNS.filter((pattern) => normalized.includes(pattern) && !(callbackIsDeclined(normalized) && pattern.includes("call me")))
   const readiness = /\b(?:i(?:'m| am)|we(?:'re| are))\b.{0,45}\bready\s+to\s+(?:proceed|go ahead|start|begin|move forward)\b|\b(?:ready|want|would like)\s+to\s+(?:proceed|move forward|go ahead|sign|start)\b/i
   if (readiness.test(normalized)) matches.push("readiness_to_proceed")
 
@@ -1213,7 +1214,7 @@ function classifyInboundMessage(message: string): InboundClassification {
 
   if (containsAny(text, estimateRequestPatterns)) return "estimate_request"
   if (containsAny(text, inspectionRequestPatterns)) return "inspection_request"
-  if (containsAny(text, callbackPatterns)) return "callback_request"
+  if (!callbackIsDeclined(text) && containsAny(text, callbackPatterns)) return "callback_request"
   if (containsAny(text, contractPatterns)) return "contract_request"
   if (containsAny(text, pricingObjectionPatterns)) return "pricing_objection"
 
@@ -2697,6 +2698,79 @@ export async function handleInboundMessageByTenantSlug(
   // Preserve inbound records and staff visibility, but never let an incoming
   // message override a human pause or an existing automatic safety pause.
   const currentJob = await getJob(tenantId, jobId)
+
+  // Explicit requests for human contact must not be swallowed by intake,
+  // generic nurturing, or an already-paused conversation. Preserve stronger
+  // opt-out/frustration/disengagement protections and never unpause a job.
+  const humanRequest = detectExplicitHumanRequest(tenantSlug, trimmed)
+  if (humanRequest && !detectCustomerFrustration(trimmed).length && !detectDefinitiveDisengagement(trimmed)) {
+    const replyPhone = normalizePhone(from) || callbackNumber
+    if (replyPhone && await isPhoneDnc(tenantId, replyPhone)) {
+      return { ok: true, suppressed: true, reason: "phone_marked_dnc" }
+    }
+    const handoff = await runExplicitHumanHandoff({
+      pause: async () => {
+        const client = await pool.connect()
+        try {
+          await client.query("begin")
+          const paused = await client.query(
+            "update jobs set bot_paused = true, bot_pause_reason = $3, crm_substatus = $4, crm_flow_key = $5, updated_at = now() where tenant_id = $1 and id = $2 and bot_paused is not true",
+            [tenantId, jobId, humanRequest, humanRequest === "callback_request" ? "callback_requested" : "buying_signal_received", humanRequest === "callback_request" ? "inbound_callback_request" : "inbound_buying_signal"]
+          )
+          if (paused.rowCount) {
+            await client.query(
+              "update scheduled_actions set status = 'cancelled', updated_at = now() where tenant_id = $1 and job_id = $2 and status = 'pending'",
+              [tenantId, jobId]
+            )
+          }
+          await client.query("commit")
+          return Boolean(paused.rowCount)
+        } catch (error) {
+          await client.query("rollback")
+          throw error
+        } finally {
+          client.release()
+        }
+      },
+      recordSignal: async newlyPaused => {
+        if (newlyPaused) {
+          await addTimelineEvent(tenantId, jobId, "bot_paused", "Explicit human contact request; automation paused.", { reason: humanRequest, channel: "sms" })
+        }
+        await addTimelineEvent(tenantId, jobId, "buying_signal_detected", "Buying signal detected from customer reply", {
+          matched_signals: [humanRequest], channel: "sms", from,
+          alert_sms_to: alertTargets.alert_sms_to, alert_email_to: alertTargets.alert_email_to,
+        })
+      },
+      notify: () => sendBuyingSignalAlerts(currentJob, trimmed, [humanRequest], settings, replyPhone),
+      recordAlert: async result => {
+        const emailAccepted = "email" in result && result.email?.ok === true
+        if (!emailAccepted) console.error("Buying signal owner email not accepted", { tenantSlug, jobId, intent: humanRequest })
+        await addTimelineEvent(tenantId, jobId, "high_intent_alert_routed", "Human contact request: owner notification attempted.", {
+          intent: humanRequest, matched_signals: [humanRequest], channel: "sms", from,
+          alert_result: result, email_accepted: emailAccepted,
+        })
+      },
+      acknowledge: async () => {
+        if (!replyPhone || await isPhoneDnc(tenantId, replyPhone)) return
+        const acknowledgment = humanRequest === "demo_request"
+          ? "Thank you. Your demonstration request has been recorded for our team."
+          : "Thank you. Your request for a call has been recorded for our team."
+        try {
+          const sms = await sendTenantSMS(tenantSlug, replyPhone, acknowledgment, replyFrom)
+          await addTimelineEvent(tenantId, jobId, "ai_inbound_response_sent", acknowledgment, {
+            intent: humanRequest, channel: "sms", to: replyPhone, twilio_sid: sms.sid,
+            twilio_status: sms.status, final_automated_message: true,
+          })
+        } catch (error: any) {
+          await addTimelineEvent(tenantId, jobId, "ai_message_send_failed", "Human contact acknowledgment failed", {
+            intent: humanRequest, channel: "sms", error: error?.message || String(error),
+          })
+        }
+      },
+    })
+    return { ok: true, human_takeover_required: true, intent: humanRequest, alert_result: handoff.alertResult }
+  }
+
   if (currentJob.bot_paused) {
     await addTimelineEvent(
       tenantId,
