@@ -26,3 +26,20 @@ export function tenantSmsFrom(slug: string, explicitFrom?: string | null) {
 export function tenantOwnerEmail(slug: string, legacy: string | null) {
   return tenantCommunicationIdentity(slug) === "aa" ? AA_OWNER_EMAIL : legacy
 }
+
+
+/** pg returns bigint IDs as strings. Never interpret an unknown ID as another tenant. */
+export async function resolveCommunicationTenantSlug(
+  tenant: string | number,
+  lookupSlug: (id: string) => Promise<string | undefined>
+): Promise<string> {
+  if (tenant === AA_TENANT_SLUG || tenant === G2G_TENANT_SLUG) return tenant
+  const id = typeof tenant === "number" && Number.isSafeInteger(tenant) && tenant > 0
+    ? String(tenant)
+    : typeof tenant === "string" && /^[1-9]\d*$/.test(tenant) ? tenant : null
+  if (!id) throw new Error("Tenant communication identity not configured")
+  const slug = await lookupSlug(id)
+  if (!slug) throw new Error("Tenant communication identity not configured")
+  tenantCommunicationIdentity(slug)
+  return slug
+}
