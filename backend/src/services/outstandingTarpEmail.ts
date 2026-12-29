@@ -1,6 +1,7 @@
 import { pool } from "../db/db"
 import { getTenantIdBySlug } from "./followupEngine"
 import { sendAlertEmail } from "./emailService"
+import { appendOfficeRoofingReport, collectOutstandingRoofing } from "./outstandingRoofingReport"
 
 const TEST_RECIPIENT = "good2goroofingandconstruction@gmail.com"
 const JOB_URL = "https://contractor-navigator.vercel.app/job/"
@@ -460,15 +461,26 @@ or carrier submission.
 </div></body></html>`
 }
 
+/** Roofing is appended to the office copy only. Preserve tarp delivery if the extra query fails. */
+async function formatOfficeProductionCopy(rows: Row[], roster: Subcontractor[]) {
+  const tarp = { html: formatOfficeTarpHtml(rows, roster), text: formatOfficeTarpReport(rows, roster) }
+  let roofing: Awaited<ReturnType<typeof collectOutstandingRoofing>> | null = null
+  try {
+    roofing = await collectOutstandingRoofing(pool, await getTenantIdBySlug("g2g-roofing"))
+  } catch (error) {
+    console.error("Outstanding roofing report unavailable; preserving existing tarp delivery", error instanceof Error ? error.message : "Unknown error")
+  }
+  return appendOfficeRoofingReport(tarp, roofing, roster)
+}
+
 export async function sendOfficeTarpTest() {
   const [rows, roster] = await Promise.all([
     collectOutstandingTarps(),
     listTarpSubcontractors()
   ])
 
-  const subject = "[TEST] Good2Go Outstanding Tarp Work — Master Report"
-  const html = formatOfficeTarpHtml(rows, roster)
-  const text = formatOfficeTarpReport(rows, roster)
+  const subject = "[TEST] Good2Go Outstanding Production Work — Master Report"
+  const { html, text } = await formatOfficeProductionCopy(rows, roster)
 
   const apiKey = process.env.RESEND_API_KEY
   if (!apiKey) throw new Error("RESEND_API_KEY is required")
@@ -581,12 +593,12 @@ export async function previewDailyTarpRecipients() {
     }]
   })
 
+  const office = await formatOfficeProductionCopy(rows, roster)
   return {
     office: {
       email: TEST_RECIPIENT,
       total: rows.length,
-      html: formatOfficeTarpHtml(rows, roster),
-      text: formatOfficeTarpReport(rows, roster)
+      ...office
     },
     subcontractors: recipients,
     unassigned_job_ids: rows
@@ -685,7 +697,9 @@ export async function sendDailyOutstandingTarps() {
           from: process.env.EMAIL_FROM ||
             "Contractor Autopilot <info@g2groofing.com>",
           to: recipient.email,
-          subject: "Good2Go Outstanding Tarp Work — Daily Report",
+          subject: recipient.key === "office"
+            ? "Good2Go Outstanding Production Work — Daily Report"
+            : "Good2Go Outstanding Tarp Work — Daily Report",
           html: recipient.html,
           text: recipient.text,
           reply_to: "info@g2groofing.com"
