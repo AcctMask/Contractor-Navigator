@@ -109,6 +109,54 @@ const HEADQUARTERS_OPERATIONAL_OBSERVATION_URL =
   "https://actual-assistant-owner-controls.vercel.app/api/headquarters/operational-observation";
 
 
+// Bind Navigator's numeric CRM ID AND slug to the canonical Owner Controls
+// UUID via a server-only, release-qualified mapping. Legacy Good2Go has no
+// provisioned DNA UUID in Navigator. Do not guess, fall back to numeric IDs,
+// or let a caller supply the Headquarters identity independently.
+type ObservationTenantBinding = {
+  navigator_tenant_id: string
+  tenant_slug: string
+  owner_controls_tenant_id: string
+}
+
+function resolveObservationTenantId(tenantId: string, tenantSlug: string): string {
+  const validLocalId = (id: unknown): id is string =>
+    typeof id === "string" && /^[1-9][0-9]*$/.test(id)
+  const validSlug = (slug: unknown): slug is string =>
+    typeof slug === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)
+  const validUuid = (id: unknown): id is string =>
+    typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+
+  if (!validLocalId(tenantId) || !validSlug(tenantSlug)) {
+    throw new Error("Headquarters observation requires a canonical Navigator tenant identity")
+  }
+  let bindings: unknown
+  try {
+    bindings = JSON.parse(process.env.HEADQUARTERS_OBSERVATION_TENANT_BINDINGS || "null")
+  } catch {
+    throw new Error("Headquarters observation tenant mappings unavailable")
+  }
+  if (!Array.isArray(bindings) || !bindings.length) {
+    throw new Error("Headquarters observation tenant mappings unavailable")
+  }
+  const configured = bindings
+  if (configured.some(b => !b || typeof b !== "object" || Array.isArray(b) ||
+        !validLocalId(b.navigator_tenant_id) || !validSlug(b.tenant_slug) ||
+        !validUuid(b.owner_controls_tenant_id)) ||
+      ["navigator_tenant_id", "tenant_slug", "owner_controls_tenant_id"].some(
+        key => new Set(configured.map(b => b[key])).size !== configured.length
+      )) {
+    throw new Error("Headquarters observation tenant mappings unavailable")
+  }
+  const binding = (configured as ObservationTenantBinding[]).find(
+    b => b.navigator_tenant_id === tenantId && b.tenant_slug === tenantSlug
+  )
+  if (!binding) {
+    throw new Error("Headquarters observation tenant mapping unavailable")
+  }
+  return binding.owner_controls_tenant_id
+}
+
 export async function submitNavigatorObservation(
   observation: {
     id: string;
@@ -123,12 +171,25 @@ export async function submitNavigatorObservation(
   }
 ): Promise<void> {
 
+  const token = process.env.HEADQUARTERS_BOUNDARY_TOKEN || ""
+  if (!/^[A-Za-z0-9._~-]{32,512}$/.test(token)) {
+    throw new Error("HEADQUARTERS_BOUNDARY_TOKEN is missing or invalid")
+  }
+  if (new URL(HEADQUARTERS_OPERATIONAL_OBSERVATION_URL).protocol !== "https:") {
+    throw new Error("Headquarters observation requires an HTTPS endpoint")
+  }
+  const canonicalTenantId = resolveObservationTenantId(
+    observation.tenant_id, observation.tenant_slug
+  )
+
   const response =
     await fetch(
       HEADQUARTERS_OPERATIONAL_OBSERVATION_URL,
       {
         method: "POST",
+        redirect: "error",
         headers: {
+          Authorization: `Bearer ${token}`,
           "Content-Type":
             "application/json",
           Accept:
@@ -141,7 +202,7 @@ export async function submitNavigatorObservation(
           id:
             observation.id,
           tenant_id:
-            observation.tenant_id,
+            canonicalTenantId,
           tenant_slug:
             observation.tenant_slug,
           application:
