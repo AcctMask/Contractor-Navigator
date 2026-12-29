@@ -36,4 +36,4 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
-      - run: npx tsx --test tests/productionMetrics.test.ts tests/productionMetrics.postgres.test.ts tests/presentationAuthorization.test.ts tests/outstandingRoofingReport.test.ts
+      - run: npx tsx --test tests/productionMetrics.test.ts tests/productionMetrics.postgres.test.ts tests/presentationAuthorization.test.ts tests/outstandingRoofingReport.test.ts tests/headquartersObservation.test.ts
