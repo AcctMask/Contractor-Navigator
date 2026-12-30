@@ -1,4 +1,58 @@
-import { AA_EMAIL_FROM, AA_REPLY_TO, tenantCommunicationIdentity } from "./tenantCommunicationIdentity"
+import nodemailer from "nodemailer"
+import { AA_EMAIL_FROM, AA_OWNER_EMAIL, AA_REPLY_TO, tenantCommunicationIdentity } from "./tenantCommunicationIdentity"
+
+// Corporate owner notices only. Customer-facing and tenant legacy delivery stay on Resend.
+// The flag is enabled only after authenticating and verifying the dedicated Gmail transport.
+function corporateSmtpEnabled() {
+  return process.env.AA_CORPORATE_SMTP_ENABLED === "true"
+}
+
+async function sendCorporateOwnerEmail(message: {
+  to: string
+  subject: string
+  text: string
+  html: string
+}) {
+  const env = process.env
+  if (message.to.trim().toLowerCase() !== AA_OWNER_EMAIL) {
+    throw new Error("Actual Assistant corporate owner recipient mismatch")
+  }
+  const host = env.AA_CORPORATE_SMTP_HOST
+  const port = Number(env.AA_CORPORATE_SMTP_PORT)
+  const user = env.AA_CORPORATE_SMTP_USER
+  const from = env.AA_CORPORATE_SMTP_FROM
+  if (host !== "smtp.gmail.com" || port !== 587 || user !== AA_OWNER_EMAIL ||
+      (from !== AA_OWNER_EMAIL && from !== `Actual Assistant <${AA_OWNER_EMAIL}>`) || !env.AA_CORPORATE_SMTP_PASS) {
+    throw new Error("Actual Assistant corporate SMTP identity or credential not configured")
+  }
+
+  const transport = nodemailer.createTransport({
+    host, port, secure: false, requireTLS: true,
+    auth: { user, pass: env.AA_CORPORATE_SMTP_PASS },
+    connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000,
+  })
+  try {
+    const result = await transport.sendMail({
+      from, to: AA_OWNER_EMAIL, replyTo: AA_OWNER_EMAIL,
+      subject: message.subject, text: message.text, html: message.html,
+    })
+    const accepted = Array.isArray(result.accepted) && result.accepted.some(
+      (recipient: string) => recipient.toLowerCase() === AA_OWNER_EMAIL
+    )
+    if (!accepted || result.rejected?.length) throw new Error("Corporate SMTP recipient not accepted")
+    console.log("AA corporate SMTP provider accepted (inbox delivery not verified)", { id: result.messageId })
+    return { ok: true, result: { id: result.messageId, transport: "corporate_gmail_smtp" } }
+  } catch (error: any) {
+    // Do not automatically submit a second message after an ambiguous SMTP outcome.
+    // Log the safe outcome, not provider error objects or credentials.
+    const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
+      ? error.code : "SMTP_FAILURE"
+    console.error("AA corporate SMTP notification failed", { code })
+    return { ok: false, error: `Corporate Gmail SMTP failed: ${code}` }
+  } finally {
+    transport.close()
+  }
+}
 
 function escapeHtml(value: string) {
   return String(value || "")
@@ -17,6 +71,7 @@ export async function sendActualAssistantNavigatorEmail(
     lines: string[]
     buttonLabel?: string
     buttonUrl?: string
+    ownerNotification?: boolean
   }
 ) {
   try {
@@ -25,12 +80,6 @@ export async function sendActualAssistantNavigatorEmail(
 
     const from = AA_EMAIL_FROM
     const replyTo = AA_REPLY_TO
-
-    if (!apiKey) {
-      throw new Error(
-        "RESEND_API_KEY is required"
-      )
-    }
 
     const to =
       String(params.to || "").trim()
@@ -128,6 +177,12 @@ export async function sendActualAssistantNavigatorEmail(
       </div>
     `
 
+    if (params.ownerNotification === true && corporateSmtpEnabled()) {
+      return await sendCorporateOwnerEmail({ to, subject, text: plainText, html })
+    }
+
+    if (!apiKey) throw new Error("RESEND_API_KEY is required")
+
     const response =
       await fetch(
         "https://api.resend.com/emails",
@@ -198,6 +253,7 @@ export async function sendAlertEmail(
   text: string,
   options?: {
     tenantSlug?: string
+    ownerNotification?: boolean
     cc?: string | string[]
     bcc?: string | string[]
     attachments?: Array<{
@@ -213,10 +269,6 @@ export async function sendAlertEmail(
     const from = isAa ? AA_EMAIL_FROM :
       process.env.EMAIL_FROM || "Contractor Autopilot <info@g2groofing.com>"
     const brand = isAa ? "Actual Assistant" : "Contractor Autopilot"
-
-    if (!apiKey) {
-      throw new Error("RESEND_API_KEY is required")
-    }
 
     if (!to) {
       throw new Error("Email recipient is required")
@@ -240,6 +292,15 @@ export async function sendAlertEmail(
         </p>
       </div>
     `
+
+    if (isAa && options?.ownerNotification === true && corporateSmtpEnabled()) {
+      if (options.cc || options.bcc || options.attachments?.length) {
+        throw new Error("Corporate owner notification cannot include additional recipients or attachments")
+      }
+      return await sendCorporateOwnerEmail({ to, subject: safeSubject, text: safeText, html })
+    }
+
+    if (!apiKey) throw new Error("RESEND_API_KEY is required")
 
     console.log("📧 RESEND EMAIL ATTEMPT")
     console.log("TO:", to)

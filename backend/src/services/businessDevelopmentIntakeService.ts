@@ -235,6 +235,7 @@ async function notifyStaff(
       to: recipient,
       subject: `Business Opportunity: ${customerName}`,
       heading: "Website Demo Request",
+      ownerNotification: true,
       lines: text.split("\n"),
     })
   }
