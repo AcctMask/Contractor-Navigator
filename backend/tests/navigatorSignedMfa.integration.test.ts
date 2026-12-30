@@ -101,7 +101,7 @@ before(async () => {
       tenant_id bigint, job_id bigint, asset_type text
     )`,
     `create table scheduled_actions (
-      tenant_id bigint, action_key text, status text, payload jsonb, updated_at timestamptz
+      tenant_id bigint, job_id bigint, action_key text, status text, payload jsonb, updated_at timestamptz
     )`,
     `create table timeline_events (
       id bigint generated always as identity primary key,
@@ -299,6 +299,46 @@ test("approved device binding, signed approval and one-time Navigator session", 
   assert.equal((await get("/auth/me")).statusCode, 401)
   const events = (await get("/calendar/" + slug + "/events", approvedToken)).json().events
   assert.deepEqual(events.map((event: any) => event.title), ["QA Calendar"])
+})
+
+test("signed staff can archive only an authorized tenant job", async () => {
+  const { rows: [own] } = await pool.query(
+    "insert into jobs(tenant_id,customer_id,stage,bot_paused) values($1,$2,'lead',false) returning id",
+    [tenant, customers.get(slug)])
+  const { rows: [other] } = await pool.query(
+    "select j.id from jobs j join tenants t on t.id=j.tenant_id where t.slug=$1", [secondSlug])
+  const jobId = Number(own.id)
+  const archive = (workspace: string, id: number, token?: string) => app.inject({
+    method: "POST", url: "/admin/job/" + workspace + "/" + id + "/archive",
+    headers: token ? { authorization: "Bearer " + token } : {},
+    payload: { reason: "Synthetic archive acceptance" },
+  })
+  await pool.query("insert into scheduled_actions(tenant_id,job_id,action_key,status) values($1,$2,'qa-archive','pending')", [tenant, jobId])
+  try {
+    assert.equal((await archive(slug, jobId)).statusCode, 401)
+    assert.equal((await archive(slug, jobId, "invalid-token")).statusCode, 401)
+    assert.equal((await archive(slug, jobId, preMfaToken)).statusCode, 401)
+    const presentationToken = (await login(presenter)).json().token
+    assert.ok(presentationToken)
+    assert.equal((await archive(slug, jobId, presentationToken)).statusCode, 403)
+    assert.equal((await archive(secondSlug, Number(other.id), approvedToken)).statusCode, 403)
+    assert.equal((await archive(slug, Number(other.id), approvedToken)).statusCode, 404)
+    assert.deepEqual((await pool.query("select stage,bot_paused from jobs where id=$1", [jobId])).rows[0],
+      { stage: "lead", bot_paused: false })
+    assert.equal((await pool.query("select status from scheduled_actions where job_id=$1", [jobId])).rows[0].status, "pending")
+    assert.equal((await pool.query("select id from timeline_events where kind='job_archived' and job_id in ($1,$2)", [jobId, other.id])).rowCount, 0)
+
+    assert.equal((await archive(slug, jobId, approvedToken)).statusCode, 200)
+    assert.deepEqual((await pool.query("select stage,crm_substatus,bot_paused from jobs where id=$1", [jobId])).rows[0],
+      { stage: "archived", crm_substatus: "archived_by_user", bot_paused: true })
+    assert.equal((await pool.query("select status from scheduled_actions where job_id=$1", [jobId])).rows[0].status, "cancelled")
+    assert.equal((await pool.query("select id from timeline_events where tenant_id=$1 and job_id=$2 and kind='job_archived'", [tenant, jobId])).rowCount, 1)
+    assert.equal((await pool.query("select stage from jobs where id=$1", [other.id])).rows[0].stage, "lead")
+  } finally {
+    await pool.query("delete from timeline_events where tenant_id=$1 and job_id=$2", [tenant, jobId])
+    await pool.query("delete from scheduled_actions where tenant_id=$1 and job_id=$2", [tenant, jobId])
+    await pool.query("delete from jobs where tenant_id=$1 and id=$2", [tenant, jobId])
+  }
 })
 
 test("device transfer requires signed authentication and preserves existing signing device while pending", async () => {
