@@ -149,3 +149,60 @@ test("G2G website contact failure does not suppress owner alerts and corporate c
   assert.equal(calls.length,0);
   assert.equal(log.length,0);
 });
+
+test("AA proposal reminder preserves Day-7 eligibility and one attempt while recording failures accurately", async () => {
+  const now = Date.parse("2026-12-30T15:00:00Z");
+  class FixedDate extends Date { static now() { return now; } }
+  const source = readFileSync(path.join(__dirname, "../src/services/followupScheduler.ts"), "utf8");
+  const snippet = source.slice(source.indexOf("const AA_DEMO_PROPOSAL_REMINDER_KIND"), source.indexOf("async function processJob"));
+  const events = [], attempted = [], selectParams = [];
+  let response = {ok:true,result:{id:"test-email-id"}};
+  const ctx = {
+    ...api, Date: FixedDate, console: {log(){},warn(){},error(){}},
+    getDeveloperSettingsByTenantSlug: async () => ({alert_email_to:"g2g@example.com"}),
+    sendTenantAlertEmail: async (...args) => {
+      attempted.push(args);
+      if (response instanceof Error) throw response;
+      return response;
+    },
+    pool: { query: async (sql, params) => {
+      if (sql.includes("select id")) {
+        selectParams.push(params);
+        assert.ok(sql.includes("kind in ($3, $4)"));
+        return {rowCount:events.some(e=>e[0]===params[0]&&e[1]===params[1]&&params.slice(2).includes(e[2]))?1:0};
+      }
+      assert.ok(sql.includes("insert into timeline_events"));
+      events.push(params);
+      return {rowCount:1};
+    }}
+  };
+  vm.runInNewContext(stripTypeScriptTypes(snippet) + "\nthis.remind = maybeSendAaDemoProposalReminder;", ctx);
+  const job = {tenant_slug:AA, tenant_id:2, id:100, active_followup_workflow:"demo_completed_follow_up"};
+  const day7 = new Date(now-7*86400000).toISOString();
+  const before = new Date(now-7*86400000+1).toISOString();
+  await ctx.remind(job,before);
+  await ctx.remind({...job,tenant_slug:G2G},day7);
+  await ctx.remind({...job,active_followup_workflow:"proposal_sent"},day7);
+  assert.equal(attempted.length,0);
+  await ctx.remind(job,day7);
+  assert.equal(attempted.length,1);
+  assert.equal(attempted[0][1],AA_OWNER);
+  assert.equal(events[0][2],"aa_demo_proposal_reminder_sent");
+  assert.equal(JSON.parse(events[0][4]).provider_accepted,true);
+  assert.equal(JSON.parse(events[0][4]).provider_message_id,"test-email-id");
+  assert.equal(JSON.parse(events[0][4]).stage_changed,false);
+  await ctx.remind(job,day7);
+  assert.equal(attempted.length,1);
+  response = {ok:false,error:"simulated provider failure"};
+  await ctx.remind({...job,id:101},day7);
+  assert.equal(events[1][2],"aa_demo_proposal_reminder_failed");
+  assert.equal(JSON.parse(events[1][4]).provider_accepted,false);
+  assert.equal(JSON.parse(events[1][4]).failure_reason,"simulated provider failure");
+  await ctx.remind({...job,id:101},day7);
+  assert.equal(attempted.length,2,"failed reminders must not start an unapproved retry schedule");
+  response = new Error("simulated network failure");
+  await ctx.remind({...job,id:102},day7);
+  assert.equal(events[2][2],"aa_demo_proposal_reminder_failed");
+  assert.equal(JSON.parse(events[2][4]).failure_reason,"simulated network failure");
+  assert.deepEqual(Array.from(selectParams[0].slice(2)),["aa_demo_proposal_reminder_sent","aa_demo_proposal_reminder_failed"]);
+});
