@@ -8,7 +8,7 @@ import { AI_FOLLOWUP_PROGRESS_KIND } from "./followupProgress"
 import { getSmsFailureStreak } from "./smsDeliveryStats"
 import { getSmsRetryCooldownMs, isSmsRetryExhausted } from "./smsDeliveryPolicy"
 import { sendTenantAlertEmail } from "./tenantCommunicationService"
-import { tenantOwnerEmail } from "./tenantCommunicationIdentity"
+import { tenantOwnerEmail, emailProviderAccepted } from "./tenantCommunicationIdentity"
 import {
   reportNavigatorFailure,
   reportNavigatorRecovery,
@@ -202,6 +202,8 @@ function getAutomationKey(job: SchedJob) {
 
 const AA_DEMO_PROPOSAL_REMINDER_KIND =
   "aa_demo_proposal_reminder_sent"
+const AA_DEMO_PROPOSAL_REMINDER_FAILED_KIND =
+  "aa_demo_proposal_reminder_failed"
 
 const AA_DEMO_PROPOSAL_REMINDER_MS =
   7 * 24 * 60 * 60 * 1000
@@ -235,13 +237,14 @@ async function maybeSendAaDemoProposalReminder(
     from timeline_events
     where tenant_id = $1
       and job_id = $2
-      and kind = $3
+      and kind in ($3, $4)
     limit 1
     `,
     [
       job.tenant_id,
       job.id,
       AA_DEMO_PROPOSAL_REMINDER_KIND,
+      AA_DEMO_PROPOSAL_REMINDER_FAILED_KIND,
     ]
   )
 
@@ -280,11 +283,20 @@ async function maybeSendAaDemoProposalReminder(
     `When you have sent it, move the prospect to Proposal Sent so the Proposal Sent follow-up sequence begins.\n\n` +
     `Navigator has not changed the prospect's stage automatically.`
 
-  await sendTenantAlertEmail(job.tenant_slug,
-    alertEmail,
-    subject,
-    message
-  )
+  // Preserve the original one-attempt reminder schedule and record the
+  // real provider outcome. A terminal failure remains visible, not "sent",
+  // and does not create a new automatic retry or change the prospect stage.
+  let providerResult: any
+  try {
+    providerResult = await sendTenantAlertEmail(job.tenant_slug,
+      alertEmail,
+      subject,
+      message
+    )
+  } catch (error: any) {
+    providerResult = { ok: false, error: error?.message || String(error) }
+  }
+  const accepted = emailProviderAccepted(providerResult)
 
   await pool.query(
     `
@@ -310,26 +322,30 @@ async function maybeSendAaDemoProposalReminder(
     [
       job.tenant_id,
       job.id,
-      AA_DEMO_PROPOSAL_REMINDER_KIND,
-      "AA owner notified to review Demo Completed prospect for proposal follow-up",
+      accepted ? AA_DEMO_PROPOSAL_REMINDER_KIND : AA_DEMO_PROPOSAL_REMINDER_FAILED_KIND,
+      accepted
+        ? "AA proposal reminder accepted by email provider; inbox receipt not verified"
+        : "AA proposal reminder failed; review prospect and notification delivery manually",
       JSON.stringify({
         tenant_slug: job.tenant_slug,
         workflow:
           "demo_completed_follow_up",
         reminder_after_days: 7,
         alert_email_to: alertEmail,
+        provider_accepted: accepted,
+        provider_message_id: accepted ? providerResult?.result?.id || null : null,
+        failure_reason: accepted ? null : String(providerResult?.error || "Provider did not accept email").slice(0, 300),
         stage_changed: false,
       }),
     ]
   )
 
-  console.log(
-    "✅ AA Demo Completed Day-7 proposal reminder sent",
-    {
-      job_id: job.id,
-      alert_email_to: alertEmail,
-    }
-  )
+  const logDetails = { tenant_slug: job.tenant_slug, job_id: job.id }
+  if (accepted) {
+    console.log("AA Demo Completed Day-7 proposal reminder accepted by provider", logDetails)
+  } else {
+    console.error("AA Demo Completed Day-7 proposal reminder failed", logDetails)
+  }
 }
 
 async function processJob(job: SchedJob) {
