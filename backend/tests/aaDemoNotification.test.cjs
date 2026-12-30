@@ -42,6 +42,7 @@ test("AA website demo exclusively uses AA sender and owner inbox", async () => {
   assert.equal(calls[0][0], "aa");
   assert.equal(calls[0][1].to, AA_OWNER);
   assert.equal(calls[0][1].heading, "Website Demo Request");
+  assert.equal(calls[0][1].ownerNotification, true);
   assert.ok(calls[0][1].lines.includes("Action: Created Navigator job #42"));
 });
 test("AA demo routing does not depend on Good2Go settings", async () => {
@@ -102,6 +103,7 @@ test("central alert guard isolates both tenant inboxes, including bigint tenant 
   loadSource("../src/services/tenantCommunicationService.ts", "this.send = sendTenantAlertEmail;", ctx);
   assert.equal((await ctx.send("9007199254740993", AA_OWNER, "AA", "example")).ok, true);
   assert.equal(sent[0][3].tenantSlug, AA);
+  assert.equal(sent[0][3].ownerNotification, true);
   assert.equal((await ctx.send(1, "g2g@example.com", "G2G", "example")).ok, true);
   assert.equal(sent[1][3].tenantSlug, G2G);
   for (const [tenant, recipient] of [[AA, "g2g@example.com"], [AA, AA_OWNER + ",g2g@example.com"], [G2G, AA_OWNER], [G2G, "Name <support@actualassistance.com>"], [3, AA_OWNER]]) {
@@ -205,4 +207,106 @@ test("AA proposal reminder preserves Day-7 eligibility and one attempt while rec
   assert.equal(events[2][2],"aa_demo_proposal_reminder_failed");
   assert.equal(JSON.parse(events[2][4]).failure_reason,"simulated network failure");
   assert.deepEqual(Array.from(selectParams[0].slice(2)),["aa_demo_proposal_reminder_sent","aa_demo_proposal_reminder_failed"]);
+});
+
+// Corporate SMTP is opt-in and never inferred from customer contact information.
+function loadCorporateEmail(envOverrides = {}, resultOverrides = {}) {
+  const env = {
+    RESEND_API_KEY: "mock-resend",
+    EMAIL_FROM: "info@g2groofing.com",
+    AA_CORPORATE_SMTP_ENABLED: "true",
+    AA_CORPORATE_SMTP_HOST: "smtp.gmail.com",
+    AA_CORPORATE_SMTP_PORT: "587",
+    AA_CORPORATE_SMTP_USER: AA_OWNER,
+    AA_CORPORATE_SMTP_FROM: AA_OWNER,
+    AA_CORPORATE_SMTP_PASS: "mock-app-credential",
+    ...envOverrides,
+  };
+  const calls = [];
+  const ctx = {
+    ...api, AA_OWNER_EMAIL: AA_OWNER, AA_EMAIL_FROM: "Actual Assistant <support@actualassistance.com>",
+    AA_REPLY_TO: "support@actualassistance.com", process: {env},
+    console: {log(){},error(){}},
+    nodemailer: {createTransport(opts) {
+      calls.push(["transport",opts]);
+      return {
+        async sendMail(message) {
+          calls.push(["smtp",message]);
+          if (resultOverrides.error) throw resultOverrides.error;
+          return {accepted:[AA_OWNER],rejected:[],messageId:"mock-smtp-id",...resultOverrides};
+        },
+        close(){calls.push(["close"]);}
+      };
+    }},
+    fetch: async (_url,opts) => {
+      calls.push(["resend",JSON.parse(opts.body)]);
+      return {ok:true,json:async()=>({id:"mock-resend-id"})};
+    },
+  };
+  loadSource("../src/services/emailService.ts",
+    "this.send = {sendAlertEmail, sendActualAssistantNavigatorEmail, sendCustomerAcknowledgmentEmail};", ctx);
+  return {calls, ...ctx.send};
+}
+test("AA owner transport uses authenticated Gmail with enforced TLS and corporate reply identity", async () => {
+  const e = loadCorporateEmail({RESEND_API_KEY:undefined});
+  const r = await e.sendAlertEmail(AA_OWNER,"AA owner","body",{tenantSlug:AA,ownerNotification:true});
+  assert.equal(r.ok,true);
+  assert.equal(r.result.transport,"corporate_gmail_smtp");
+  assert.equal(e.calls[0][1].host,"smtp.gmail.com");
+  assert.equal(e.calls[0][1].port,587);
+  assert.equal(e.calls[0][1].requireTLS,true);
+  assert.equal(e.calls[1][1].to,AA_OWNER);
+  assert.equal(e.calls[1][1].from,AA_OWNER);
+  assert.equal(e.calls[1][1].replyTo,AA_OWNER);
+  assert.equal(e.calls.filter(x=>x[0]==="resend").length,0);
+  assert.equal(e.calls.filter(x=>x[0]==="close").length,1);
+});
+test("AA demo owner notice uses Gmail and preserves structured heading", async () => {
+  const e = loadCorporateEmail();
+  const r = await e.sendActualAssistantNavigatorEmail({to:AA_OWNER,subject:"Demo",heading:"Website Demo Request",lines:["Lead body"],ownerNotification:true});
+  assert.equal(r.ok,true);
+  assert.match(e.calls[1][1].html,/Website Demo Request/);
+  assert.match(e.calls[1][1].text,/Lead body/);
+});
+test("AA and G2G customer acknowledgments and G2G owner notices remain on branded Resend even with AA customer address", async () => {
+  const e = loadCorporateEmail();
+  await e.sendActualAssistantNavigatorEmail({to:AA_OWNER,subject:"Customer",heading:"Demo acknowledgment",lines:["Thank you"]});
+  await e.sendAlertEmail(AA_OWNER,"G2G customer","body",{tenantSlug:G2G});
+  await e.sendAlertEmail("g2g@example.com","G2G owner","body",{tenantSlug:G2G,ownerNotification:true});
+  await e.sendCustomerAcknowledgmentEmail(AA_OWNER,"Customer");
+  assert.equal(e.calls.length,4);
+  assert.ok(e.calls.every(x=>x[0]==="resend"));
+  assert.equal(e.calls[0][1].from,"Actual Assistant <support@actualassistance.com>");
+  assert.equal(e.calls[0][1].reply_to,"support@actualassistance.com");
+  assert.ok(e.calls.slice(1).every(x=>x[1].from==="info@g2groofing.com"));
+  assert.ok(e.calls.slice(1).every(x=>x[1].reply_to==="info@g2groofing.com"));
+});
+test("disabled corporate SMTP preserves prior AA notification route for safe staging and rollback", async () => {
+  const e = loadCorporateEmail({AA_CORPORATE_SMTP_ENABLED:undefined,AA_CORPORATE_SMTP_PASS:undefined});
+  assert.equal((await e.sendAlertEmail(AA_OWNER,"AA","body",{tenantSlug:AA,ownerNotification:true})).ok,true);
+  assert.equal(e.calls.length,1);
+  assert.equal(e.calls[0][0],"resend");
+});
+test("enabled but unqualified corporate identity fails closed without using legacy credentials or Resend", async () => {
+  for (const changes of [{AA_CORPORATE_SMTP_PASS:undefined,SMTP_PASS:"legacy"}, {AA_CORPORATE_SMTP_USER:"info@g2groofing.com"}, {AA_CORPORATE_SMTP_FROM:"info@g2groofing.com"}, {AA_CORPORATE_SMTP_HOST:"smtp.office365.com"}]) {
+    const e=loadCorporateEmail(changes);
+    assert.equal((await e.sendAlertEmail(AA_OWNER,"AA","body",{tenantSlug:AA,ownerNotification:true})).ok,false);
+    assert.equal(e.calls.length,0);
+  }
+  const e=loadCorporateEmail();
+  for (const [to,extras] of [["g2g@example.com",{}],[AA_OWNER+",g2g@example.com",{}],[AA_OWNER,{cc:"g2g@example.com"}]]) {
+    assert.equal((await e.sendAlertEmail(to,"AA","body",{tenantSlug:AA,ownerNotification:true,...extras})).ok,false);
+  }
+  assert.equal(e.calls.length,0);
+});
+test("SMTP rejection or ambiguity is reported without duplicate Resend submission", async () => {
+  for (const outcome of [{accepted:[],rejected:[AA_OWNER]},{error:Object.assign(new Error("mock SMTP error"),{code:"EAUTH"})}]) {
+    const e=loadCorporateEmail({},outcome);
+    const r=await e.sendAlertEmail(AA_OWNER,"AA","body",{tenantSlug:AA,ownerNotification:true});
+    assert.equal(r.ok,false);
+    assert.ok(r.error);
+    assert.equal(e.calls.filter(x=>x[0]==="smtp").length,1);
+    assert.equal(e.calls.filter(x=>x[0]==="resend").length,0);
+    assert.equal(e.calls.filter(x=>x[0]==="close").length,1);
+  }
 });
