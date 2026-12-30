@@ -6,53 +6,146 @@ const { stripTypeScriptTypes } = require("node:module");
 const vm = require("node:vm");
 const path = require("node:path");
 
-const filename = path.join(__dirname, "../src/services/businessDevelopmentIntakeService.ts");
-const source = readFileSync(filename, "utf8")
-  .replace(/^import .*\n/gm, "")
-  .replace(/^export /gm, "");
-const js = stripTypeScriptTypes(source);
-async function notify(overrides = {}, env = { G2G_GMAIL_TO: "g2g@example.com", ALERT_EMAIL_TO: "fallback@example.com" }) {
+function loadSource(relative, tail, context) {
+  const source = readFileSync(path.join(__dirname, relative), "utf8")
+    .replace(/^import .*\n/gm, "")
+    .replace(/^export default .*;?\s*$/gm, "")
+    .replace(/^export /gm, "");
+  vm.runInNewContext(stripTypeScriptTypes(source) + "\n" + tail, context);
+}
+const identity = {};
+loadSource("../src/services/tenantCommunicationIdentity.ts",
+  "this.api = { tenantCommunicationIdentity, tenantOwnerEmail, tenantSmsFrom, validateTenantAlertRecipient, resolveCommunicationTenantSlug, emailProviderAccepted, smsProviderAccepted };", identity);
+const api = identity.api;
+const AA = "actual-assistant-llc";
+const G2G = "g2g-roofing";
+const AA_OWNER = "actualassistant.ai@gmail.com";
+
+async function notify(overrides = {}, env = { G2G_GMAIL_TO: "g2g@example.com", ALERT_EMAIL_TO: "fallback@example.com" }, provider = { ok: true }) {
   const calls = [];
   const ctx = {
-    process: { env }, console: { warn() {} },
-    sendAlertEmail: async (...args) => { calls.push(["legacy", ...args]); return { ok: true }; },
-    sendActualAssistantNavigatorEmail: async (args) => { calls.push(["aa", args]); return { ok: true }; }
+    ...api, process: { env }, console: { warn() {}, error() {} },
+    sendTenantAlertEmail: async (...args) => { calls.push(["tenant", ...args]); return provider; },
+    sendActualAssistantNavigatorEmail: async (args) => { calls.push(["aa", args]); return provider; }
   };
-  vm.runInNewContext(js + "\nthis.notify = notifyStaff;", ctx);
+  loadSource("../src/services/businessDevelopmentIntakeService.ts", "this.notify = notifyStaff;", ctx);
   const input = {
-    tenantSlug: "actual-assistant-llc", source: "manual_office_entry",
+    tenantSlug: AA, source: "manual_office_entry",
     sourceDetail: "Website Demo Request", customerName: "QA Example", ...overrides
   };
   const result = await ctx.notify({ action: "created_job", job_id: 42, source: input.source }, input);
   return { calls, result };
 }
-test("AA website demo exclusively uses AA sender and owner's AA inbox", async () => {
+test("AA website demo exclusively uses AA sender and owner inbox", async () => {
   const { calls } = await notify();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "aa");
-  assert.equal(calls[0][1].to, "actualassistant.ai@gmail.com");
+  assert.equal(calls[0][1].to, AA_OWNER);
   assert.equal(calls[0][1].heading, "Website Demo Request");
   assert.ok(calls[0][1].lines.includes("Action: Created Navigator job #42"));
 });
-test("AA demo routing does not depend on legacy recipient settings", async () => {
+test("AA demo routing does not depend on Good2Go settings", async () => {
   const { calls } = await notify({}, {});
-  assert.equal(calls[0][1].to, "actualassistant.ai@gmail.com");
+  assert.equal(calls[0][1].to, AA_OWNER);
 });
 for (const overrides of [
-  { tenantSlug: "good2go" },
   { sourceDetail: "Other office entry" },
   { source: "manual_office_email" },
-  { source: "universal_outreach_reply" }
-]) test("non-demo path retains established routing: " + JSON.stringify(overrides), async () => {
+  { source: "universal_outreach_reply" },
+  { sourceDetail: "Other office entry", customerEmail: "g2g@example.com" },
+]) test("AA non-demo never falls back to G2G: " + JSON.stringify(overrides), async () => {
   const { calls } = await notify(overrides);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], "legacy");
-  assert.equal(calls[0][1], "g2g@example.com");
+  assert.equal(calls[0][0], "tenant");
+  assert.equal(calls[0][1], AA);
+  assert.equal(calls[0][2], AA_OWNER);
 });
-test("legacy fallback and missing-recipient behavior unchanged", async () => {
-  const a = await notify({ tenantSlug: "good2go" }, { ALERT_EMAIL_TO: "fallback@example.com" });
-  assert.equal(a.calls[0][1], "fallback@example.com");
-  const b = await notify({ tenantSlug: "good2go" }, {});
+test("G2G uses established office identity even when customer email is the AA mailbox", async () => {
+  const { calls } = await notify({ tenantSlug: G2G, customerEmail: AA_OWNER });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "tenant");
+  assert.equal(calls[0][1], G2G);
+  assert.equal(calls[0][2], "g2g@example.com");
+  assert.ok(calls[0][4].includes("Email: " + AA_OWNER));
+});
+test("G2G fallback and missing-recipient behavior unchanged", async () => {
+  const a = await notify({ tenantSlug: G2G }, { ALERT_EMAIL_TO: "fallback@example.com" });
+  assert.equal(a.calls[0][2], "fallback@example.com");
+  const b = await notify({ tenantSlug: G2G }, {});
   assert.equal(b.calls.length, 0);
   assert.equal(b.result.skipped, true);
+});
+test("unknown tenant and cross-tenant owner misconfiguration fail closed", async () => {
+  for (const [tenantSlug, env] of [
+    ["unconfigured", { G2G_GMAIL_TO: "g2g@example.com" }],
+    [G2G, { G2G_GMAIL_TO: AA_OWNER.toUpperCase() }],
+    [G2G, { ALERT_EMAIL_TO: "support@actualassistance.com" }],
+  ]) {
+    const { calls, result } = await notify({ tenantSlug }, env);
+    assert.equal(calls.length, 0);
+    assert.equal(result.ok, false);
+  }
+});
+test("BDI provider rejection remains visible", async () => {
+  const { calls, result } = await notify({ sourceDetail: "Other office entry" }, {}, { ok: false, error: "test rejection" });
+  assert.equal(calls.length, 1);
+  assert.equal(result.ok, false);
+});
+test("central alert guard isolates both tenant inboxes, including bigint tenant IDs", async () => {
+  const sent = [];
+  const ctx = {
+    ...api, console: {error() {}},
+    pool: { query: async (_sql, [id]) => ({ rows: [{slug: id === "9007199254740993" ? AA : id === "1" ? G2G : "unconfigured"}] }) },
+    sendAlertEmail: async (...args) => {sent.push(args); return {ok: true};},
+    sendSMS: async () => {throw new Error("No SMS expected");}
+  };
+  loadSource("../src/services/tenantCommunicationService.ts", "this.send = sendTenantAlertEmail;", ctx);
+  assert.equal((await ctx.send("9007199254740993", AA_OWNER, "AA", "example")).ok, true);
+  assert.equal(sent[0][3].tenantSlug, AA);
+  assert.equal((await ctx.send(1, "g2g@example.com", "G2G", "example")).ok, true);
+  assert.equal(sent[1][3].tenantSlug, G2G);
+  for (const [tenant, recipient] of [[AA, "g2g@example.com"], [AA, AA_OWNER + ",g2g@example.com"], [G2G, AA_OWNER], [G2G, "Name <support@actualassistance.com>"], [3, AA_OWNER]]) {
+    assert.equal((await ctx.send(tenant, recipient, "invalid", "example")).ok, false);
+  }
+  assert.equal(sent.length, 2);
+  ctx.sendAlertEmail = async () => ({ok: false, error: "provider rejected"});
+  assert.equal((await ctx.send(AA, AA_OWNER, "AA", "example")).ok, false);
+});
+test("provider acceptance flags reject returned failures, not just thrown errors", () => {
+  assert.equal(api.emailProviderAccepted({ok:true}), true);
+  for (const result of [null, {}, {ok:false}, {error:"failure"}, {skipped:true}]) assert.equal(api.emailProviderAccepted(result), false);
+  assert.equal(api.smsProviderAccepted({sid:"SMtest",status:"queued"}), true);
+  for (const result of [null, {}, {sid:""}, {sid:"SMtest",status:"failed"}, {sid:"SMtest",status:"undelivered"}, {sid:"SMtest",status:"canceled"}]) assert.equal(api.smsProviderAccepted(result), false);
+});
+test("G2G website contact failure does not suppress owner alerts and corporate customer address is allowed", async () => {
+  const calls = [], log = [], handlers = {};
+  const ctx = {
+    process: { env: {ALERT_SMS_TO:"+15550000001", G2G_GMAIL_TO:"g2g@example.com"} },
+    pool: { query: async (sql, params) => { log.push({sql,params}); return {rowCount:1,rows:[{id:42}]}; } },
+    sendTenantSMS: async (...args) => { calls.push(["sms",...args]); if (args[1] === "+15550000002") throw new Error("simulated customer SMS failure"); return {sid:"SMtest",status:"queued"}; },
+    sendAlertEmail: async (...args) => { calls.push(["customer_email",...args]); return {ok:true}; },
+    sendTenantAlertEmail: async (...args) => { calls.push(["owner_email",...args]); return {ok:true}; },
+  };
+  loadSource("../src/routes/leads.ts", "this.register = registerLeadRoutes;", ctx);
+  await ctx.register({post(name, handler) {handlers[name]=handler;}});
+  const reply = {status:200, code(s){this.status=s;return this;},header(){return this;},send(body){return body;}};
+  const body = {name:"QA example",email:AA_OWNER,phone:"+15550000002",zip:"33755",product:"residential roofing"};
+  const req = {body, isMultipart:()=>false,headers:{},log:{error(){},warn(){}}};
+  await handlers["/lead/contact"](req,reply);
+  assert.equal(calls.length,4);
+  assert.equal(calls[1][0],"customer_email");
+  assert.equal(calls[1][1],AA_OWNER);
+  assert.equal(calls[1][4].tenantSlug,G2G);
+  assert.equal(calls[3][0],"owner_email");
+  assert.equal(calls[3][1],G2G);
+  assert.equal(calls[3][2],"g2g@example.com");
+  const timeline = log.find(x=>x.sql.includes("insert into timeline_events"));
+  const meta = JSON.parse(timeline.params[3]);
+  assert.equal(meta.customer_sms.ok,false);
+  assert.equal(meta.owner_email.ok,true);
+  calls.length=0;log.length=0;
+  await handlers["/lead/contact"]({...req,body:{...body,tenant_slug:AA}},reply);
+  assert.equal(reply.status,400);
+  assert.equal(calls.length,0);
+  assert.equal(log.length,0);
 });

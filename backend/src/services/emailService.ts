@@ -23,12 +23,8 @@ export async function sendActualAssistantNavigatorEmail(
     const apiKey =
       process.env.RESEND_API_KEY
 
-    const from =
-      process.env.ACTUAL_ASSISTANT_EMAIL_FROM ||
-      "Actual Assistant <support@actualassistance.com>"
-
-    const replyTo =
-      "support@actualassistance.com"
+    const from = AA_EMAIL_FROM
+    const replyTo = AA_REPLY_TO
 
     if (!apiKey) {
       throw new Error(

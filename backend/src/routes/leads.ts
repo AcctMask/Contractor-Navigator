@@ -3,7 +3,7 @@ import { saveJobAssetByTenantSlug } from "../services/jobAssetsService"
 import { generateWeatherEvidencePdf } from "../services/weatherEvidencePdfService"
 import type { FastifyInstance } from "fastify";
 import { pool } from "../db/db";
-import { sendSMS } from "../services/twilioService";
+import { sendTenantSMS, sendTenantAlertEmail } from "../services/tenantCommunicationService";
 import { sendAlertEmail } from "../services/emailService";
 
 const DEFAULT_TENANT = "g2g-roofing";
@@ -172,6 +172,11 @@ async function registerLeadRoutes(app: FastifyInstance) {
       }
 
       const tenantSlug = asString(body.tenant_slug) || DEFAULT_TENANT
+      // This is the existing Good2Go roofing contact form, not AA corporate intake.
+      // Never let a submitted tenant field redirect its roofing acknowledgments.
+      if (tenantSlug !== DEFAULT_TENANT) {
+        return reply.code(400).send({ ok: false, error: "Tenant not supported by roofing contact form" })
+      }
 
       const fullName =
         asString(body.name) ||
@@ -299,44 +304,35 @@ async function registerLeadRoutes(app: FastifyInstance) {
         `\n` +
         `Source: Website Contact Form`
 
-      try {
-        if (phone) {
-          customerSmsResult = await sendSMS(phone, customerAck)
-        } else {
-          customerSmsResult = { skipped: true, reason: "missing_phone" }
+      // Each channel gets its existing attempt even if another provider fails.
+      const attempt = async (channel: string, send: () => Promise<any>) => {
+        try {
+          return await send()
+        } catch (err: any) {
+          req.log.error({ tenantSlug, jobId, channel }, "Website contact notification failed")
+          return { ok: false, error: err?.message || String(err) }
         }
-
-        if (email) {
-          customerEmailResult = await sendAlertEmail(
-            email,
-            "Good2Go Roofing received your request",
-            customerAck
-          )
-        } else {
-          customerEmailResult = { skipped: true, reason: "missing_email" }
-        }
-
-        if (process.env.ALERT_SMS_TO) {
-          ownerSmsResult = await sendSMS(process.env.ALERT_SMS_TO, ownerAlert)
-        } else {
-          ownerSmsResult = { skipped: true, reason: "missing_alert_sms_to" }
-        }
-
-        const ownerEmailTo =
-          process.env.G2G_GMAIL_TO ||
-          process.env.ALERT_EMAIL_TO ||
-          "good2goroofingandconstruction@gmail.com"
-
-        if (ownerEmailTo) {
-          ownerEmailResult = await sendAlertEmail(
-            ownerEmailTo,
-            `New website contact: ${fullName}`,
-            ownerAlert
-          )
-        }
-      } catch (err: any) {
-        ownerEmailResult = ownerEmailResult || { error: err?.message || String(err) }
       }
+
+      customerSmsResult = phone
+        ? await attempt("customer_sms", () => sendTenantSMS(tenantSlug, phone, customerAck))
+        : { skipped: true, reason: "missing_phone" }
+      customerEmailResult = email
+        ? await attempt("customer_email", () => sendAlertEmail(
+            email, "Good2Go Roofing received your request", customerAck, { tenantSlug }
+          ))
+        : { skipped: true, reason: "missing_email" }
+      ownerSmsResult = process.env.ALERT_SMS_TO
+        ? await attempt("owner_sms", () => sendTenantSMS(tenantSlug, process.env.ALERT_SMS_TO!, ownerAlert))
+        : { skipped: true, reason: "missing_alert_sms_to" }
+
+      const ownerEmailTo =
+        process.env.G2G_GMAIL_TO ||
+        process.env.ALERT_EMAIL_TO ||
+        "good2goroofingandconstruction@gmail.com"
+      ownerEmailResult = await attempt("owner_email", () => sendTenantAlertEmail(
+        tenantSlug, ownerEmailTo, `New website contact: ${fullName}`, ownerAlert
+      ))
 
       await pool.query(
         `
@@ -979,7 +975,7 @@ const insertedJob = await pool.query(
         `Navigator Job ID: ${jobId}`,
         "The complete professional PDF is archived in Job Documents."
       ].join("\n");
-      const emailResult = await sendAlertEmail(recipient,
+      const emailResult = await sendTenantAlertEmail(tenantSlug, recipient,
         `Storm Verification Report: ${fullName}`, message);
       if (!emailResult.ok) {
         req.log.error({ reportId, error: emailResult.error },

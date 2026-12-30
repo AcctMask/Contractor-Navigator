@@ -1,7 +1,7 @@
 import { pool } from "../db/db"
 import { countCompletedAiFollowups } from "./followupProgress"
 import { sendTenantSMS, sendTenantAlertEmail, communicationTenantSlug } from "./tenantCommunicationService"
-import { tenantCommunicationIdentity, tenantOwnerEmail } from "./tenantCommunicationIdentity"
+import { tenantCommunicationIdentity, tenantOwnerEmail, emailProviderAccepted, smsProviderAccepted } from "./tenantCommunicationIdentity"
 import { callbackIsDeclined, detectExplicitHumanRequest, runExplicitHumanHandoff } from "./inboundHumanRequest"
 
 async function setConversationMemory(
@@ -77,11 +77,12 @@ async function pauseAiFollowupForDeliveryFailure(
 async function notifySmsDeliveryHalt(tenantId: number, jobId: number, targets: AlertTargets, reason: string) {
   if (!targets.alert_email_to) return
   try {
-    await sendTenantAlertEmail(tenantId,
+    const result = await sendTenantAlertEmail(tenantId,
       targets.alert_email_to,
       `Navigator AI follow-up paused — Job #${jobId}`,
       `Automated customer SMS follow-up was safely paused.\n\nTenant ID: ${tenantId}\nJob ID: ${jobId}\nReason: ${reason}\n\nReview in Navigator before manually re-enabling automation.`
     )
+    if (!emailProviderAccepted(result)) console.error("SMS safety staff notification not accepted by provider", { tenantId, jobId })
   } catch (error) {
     console.error("SMS safety staff notification failed", { tenantId, jobId, error })
   }
@@ -530,6 +531,8 @@ function buildAlertMeta(
     alert_email_to: alertTargets.alert_email_to,
     sms_result: smsResult,
     email_result: emailResult,
+    sms_provider_accepted: smsProviderAccepted(smsResult),
+    email_provider_accepted: emailProviderAccepted(emailResult),
     sms_preview: smsPreview,
   }
 }

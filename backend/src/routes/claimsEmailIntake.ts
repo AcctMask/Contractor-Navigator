@@ -17,7 +17,7 @@ import {
   getDeveloperSettingsByTenantSlug,
 } from "../services/devSettingsService"
 import { sendSMS } from "../services/twilioService"
-import { sendAlertEmail } from "../services/emailService"
+import { sendTenantAlertEmail } from "../services/tenantCommunicationService"
 
 const TENANT_SLUG = "g2g-roofing"
 const INBOUND_ADDRESS = "claims@istaeriiul.resend.app"
@@ -1332,7 +1332,8 @@ export async function registerClaimsEmailIntakeRoutes(app: FastifyInstance) {
         if (alertEmailTo) {
           try {
             dispatchEmailResult =
-              await sendAlertEmail(
+              await sendTenantAlertEmail(
+                TENANT_SLUG,
                 alertEmailTo,
                 `URGENT dispatch: ${customerName}`,
                 dispatchMessage
