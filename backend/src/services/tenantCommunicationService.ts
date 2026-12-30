@@ -1,7 +1,7 @@
 import { pool } from "../db/db"
 import { sendSMS } from "./twilioService"
 import { sendAlertEmail } from "./emailService"
-import { resolveCommunicationTenantSlug, tenantSmsFrom } from "./tenantCommunicationIdentity"
+import { resolveCommunicationTenantSlug, tenantSmsFrom, validateTenantAlertRecipient } from "./tenantCommunicationIdentity"
 
 export async function communicationTenantSlug(tenant: string | number): Promise<string> {
   return resolveCommunicationTenantSlug(tenant, async id => {
@@ -16,6 +16,12 @@ export async function sendTenantSMS(tenant: string | number, to: string, body: s
 }
 
 export async function sendTenantAlertEmail(tenant: string | number, to: string, subject: string, body: string) {
-  const slug = await communicationTenantSlug(tenant)
-  return sendAlertEmail(to, subject, body, { tenantSlug: slug })
+  try {
+    const slug = await communicationTenantSlug(tenant)
+    const recipient = validateTenantAlertRecipient(slug, to)
+    return await sendAlertEmail(recipient, subject, body, { tenantSlug: slug })
+  } catch (error: any) {
+    console.error("Tenant alert email routing rejected", { tenant, error: error?.message || String(error) })
+    return { ok: false, error: error?.message || String(error) }
+  }
 }

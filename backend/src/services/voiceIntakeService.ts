@@ -2,7 +2,7 @@ import { pool } from "../db/db"
 import { getDeveloperSettingsByTenantSlug } from "./devSettingsService"
 import { getTenantConversationProfileBySlug } from "./companyDnaRuntimeService"
 import { sendTenantSMS, sendTenantAlertEmail } from "./tenantCommunicationService"
-import { tenantCommunicationIdentity, tenantOwnerEmail } from "./tenantCommunicationIdentity"
+import { tenantCommunicationIdentity, tenantOwnerEmail, emailProviderAccepted, smsProviderAccepted } from "./tenantCommunicationIdentity"
 import {
   createLeadFromInboundCallByTenantSlug,
   getTenantIdBySlug,
@@ -952,23 +952,36 @@ export async function sendVoiceIntakeAlert(tenantSlug: string, jobId: number) {
     emailResult = { error: err?.message || String(err) }
   }
 
+  const emailAccepted = emailProviderAccepted(emailResult)
+  const smsAccepted = smsProviderAccepted(smsResult)
+  const allConfiguredAccepted = emailAccepted && (!alertSmsTo || smsAccepted)
+  const alertStatus = allConfiguredAccepted ? "provider_accepted" : emailAccepted || smsAccepted ? "partial_failure" : "failed"
+  if (!allConfiguredAccepted) {
+    console.error("Voice intake notification not fully accepted", { tenantSlug, jobId, alertStatus })
+  }
+
   await addTimelineEvent(
     ctx.tenant_id,
     ctx.job_id,
     "voice_intake_alert_routed",
-    `Voice intake alert sent to ${alertSmsTo} and ${alertEmailTo}`,
+    `Voice intake notification status: ${alertStatus}`,
     {
       channel: "voice",
       alert_sms_to: alertSmsTo,
       alert_email_to: alertEmailTo,
       sms_result: smsResult,
       email_result: emailResult,
+      email_provider_accepted: emailAccepted,
+      sms_provider_accepted: smsAccepted,
+      alert_status: alertStatus,
       sms_preview: smsBody,
       summary,
     }
   )
 
-  await logSystemEvent("voice_intake_alert_sent", "job", ctx.job_id, {
+  await logSystemEvent(
+    allConfiguredAccepted ? "voice_intake_alert_sent" : alertStatus === "partial_failure" ? "voice_intake_alert_partial_failure" : "voice_intake_alert_failed",
+    "job", ctx.job_id, {
     tenant_slug: tenantSlug,
     customer_name: summary.customerName,
     callback_number: summary.callbackNumber,
@@ -979,6 +992,9 @@ export async function sendVoiceIntakeAlert(tenantSlug: string, jobId: number) {
     alert_sms_to: alertSmsTo,
     email_result: emailResult,
     sms_result: smsResult,
+    email_provider_accepted: emailAccepted,
+    sms_provider_accepted: smsAccepted,
+    alert_status: alertStatus,
   })
 
   await logSystemEvent("stage_decision_needed", "job", ctx.job_id, {

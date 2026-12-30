@@ -27,6 +27,32 @@ export function tenantOwnerEmail(slug: string, legacy: string | null) {
   return tenantCommunicationIdentity(slug) === "aa" ? AA_OWNER_EMAIL : legacy
 }
 
+/** Owner alerts are not customer acknowledgments. Reject an unqualified destination. */
+export function validateTenantAlertRecipient(slug: string, recipient: string): string {
+  const identity = tenantCommunicationIdentity(slug)
+  const address = recipient.trim()
+  if (!address) throw new Error("Tenant alert recipient not configured")
+  const emails = address.toLowerCase().match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || []
+  if (identity === "aa" && (emails.length !== 1 || emails[0] !== AA_OWNER_EMAIL)) {
+    throw new Error("Actual Assistant owner alert recipient mismatch")
+  }
+  if (identity === "g2g" && emails.some(value => value === AA_OWNER_EMAIL || value === AA_REPLY_TO)) {
+    throw new Error("Good2Go owner alert recipient mismatch")
+  }
+  return address
+}
+
+/** Provider acceptance is not inbox receipt or final SMS delivery. */
+export function emailProviderAccepted(result: unknown): boolean {
+  return !!result && typeof result === "object" && "ok" in result && result.ok === true
+}
+
+export function smsProviderAccepted(result: unknown): boolean {
+  if (!result || typeof result !== "object" || !("sid" in result) || typeof result.sid !== "string" || !result.sid.trim()) return false
+  const status = "status" in result ? String(result.status || "").toLowerCase() : ""
+  return !["failed", "undelivered", "canceled", "cancelled"].includes(status)
+}
+
 
 /** pg returns bigint IDs as strings. Never interpret an unknown ID as another tenant. */
 export async function resolveCommunicationTenantSlug(

@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify"
 import { pool } from "../db/db"
 import { sendSMS } from "../services/twilioService"
 import { sendTenantSMS, sendTenantAlertEmail } from "../services/tenantCommunicationService"
-import { AA_SMS_FROM, tenantOwnerEmail } from "../services/tenantCommunicationIdentity"
+import { AA_SMS_FROM, tenantOwnerEmail, emailProviderAccepted, smsProviderAccepted } from "../services/tenantCommunicationIdentity"
 import {
   composeNavigatorCandidate,
   submitNavigatorObservation,
@@ -1346,12 +1346,13 @@ async function registerTwilioWebhook(app: FastifyInstance) {
 
       if (alertEmail) {
         try {
-          await sendTenantAlertEmail(tenantSlug,
+          const result = await sendTenantAlertEmail(tenantSlug,
             alertEmail,
             "Customer SMS needs attention — unmatched phone",
             `Customer phone: ${from}\\nMessage: ${message}\\nAction: Contact customer and identify the correct job.`
           )
-          emailSent = true
+          emailSent = emailProviderAccepted(result)
+          if (!emailSent) req.log.error({ tenantSlug }, "Unmatched customer SMS staff email was not accepted by provider")
         } catch (error) {
           req.log.error({ error }, "Unmatched customer SMS staff email failed")
         }
@@ -1360,12 +1361,14 @@ async function registerTwilioWebhook(app: FastifyInstance) {
       }
 
       try {
-        await sendSMS(
+        const result = await sendTenantSMS(
+          tenantSlug,
           from,
           `Thanks for contacting ${tenantSlug === "actual-assistant-llc" ? "Actual Assistant" : "Good2Go Roofing"}. We received your message and will have someone follow up.`,
           to
         )
-        acknowledgmentSent = true
+        acknowledgmentSent = smsProviderAccepted(result)
+        if (!acknowledgmentSent) req.log.error({ tenantSlug }, "Unmatched customer SMS acknowledgment was not accepted by provider")
       } catch (error) {
         req.log.error({ error }, "Unmatched customer SMS acknowledgment failed")
       }

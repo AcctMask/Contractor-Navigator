@@ -1,5 +1,7 @@
 import { pool } from "../db/db"
-import { sendAlertEmail, sendActualAssistantNavigatorEmail } from "./emailService"
+import { sendActualAssistantNavigatorEmail } from "./emailService"
+import { sendTenantAlertEmail } from "./tenantCommunicationService"
+import { tenantCommunicationIdentity, tenantOwnerEmail, validateTenantAlertRecipient } from "./tenantCommunicationIdentity"
 
 export type BusinessDevelopmentSource =
   | "manual_office_entry"
@@ -162,21 +164,32 @@ async function notifyStaff(
   result: IntakeResult,
   input: BusinessDevelopmentIntakeInput
 ) {
-  // The AA website demo belongs to AA, never the Good2Go office inbox.
-  // Match both the tenant and the established website intake provenance.
+  // Source affects presentation only. The authorized tenant determines routing.
+  let recipient: string | null
+  let isAa: boolean
+  try {
+    isAa = tenantCommunicationIdentity(input.tenantSlug) === "aa"
+    recipient = tenantOwnerEmail(
+      input.tenantSlug,
+      clean(process.env.G2G_GMAIL_TO) || clean(process.env.ALERT_EMAIL_TO)
+    )
+    if (recipient) recipient = validateTenantAlertRecipient(input.tenantSlug, recipient)
+  } catch (error: any) {
+    console.error("BDI staff notification routing rejected", {
+      tenantSlug: input.tenantSlug, jobId: result.job_id, error: error?.message || String(error),
+    })
+    return { ok: false, reason: "tenant_notification_identity_mismatch" }
+  }
+
   const isActualAssistantDemo =
-    input.tenantSlug === "actual-assistant-llc" &&
+    isAa &&
     input.source === "manual_office_entry" &&
     clean(input.sourceDetail) === "Website Demo Request"
 
-  const recipient = isActualAssistantDemo
-    ? "actualassistant.ai@gmail.com"
-    : clean(process.env.G2G_GMAIL_TO) ||
-      clean(process.env.ALERT_EMAIL_TO)
-
   if (!recipient) {
     console.warn(
-      "Skipping BDI staff notification: missing G2G_GMAIL_TO and ALERT_EMAIL_TO"
+      "Skipping BDI staff notification: missing configured tenant recipient",
+      { tenantSlug: input.tenantSlug, jobId: result.job_id }
     )
 
     return {
@@ -226,7 +239,8 @@ async function notifyStaff(
     })
   }
 
-  return sendAlertEmail(
+  return sendTenantAlertEmail(
+    input.tenantSlug,
     recipient,
     `Business Opportunity: ${customerName}`,
     text

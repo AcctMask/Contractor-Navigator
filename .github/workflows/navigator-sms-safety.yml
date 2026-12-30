@@ -4,6 +4,15 @@ on:
   pull_request:
     paths:
       - 'backend/src/services/followupEngine.ts'
+      - 'backend/src/services/tenantCommunicationIdentity.ts'
+      - 'backend/src/services/tenantCommunicationService.ts'
+      - 'backend/src/services/businessDevelopmentIntakeService.ts'
+      - 'backend/src/services/emailService.ts'
+      - 'backend/src/services/voiceIntakeService.ts'
+      - 'backend/src/routes/twilioWebhook.ts'
+      - 'backend/src/routes/leads.ts'
+      - 'backend/src/routes/claimsEmailIntake.ts'
+      - 'backend/tests/aaDemoNotification.test.cjs'
       - 'backend/src/services/followupScheduler.ts'
       - 'backend/src/services/smsDeliveryPolicy.ts'
       - 'backend/src/services/smsDeliveryStats.ts'
@@ -36,6 +45,14 @@ jobs:
         run: |
           npx esbuild \
             src/services/followupEngine.ts \
+            src/services/tenantCommunicationIdentity.ts \
+            src/services/tenantCommunicationService.ts \
+            src/services/businessDevelopmentIntakeService.ts \
+            src/services/emailService.ts \
+            src/services/voiceIntakeService.ts \
+            src/routes/twilioWebhook.ts \
+            src/routes/leads.ts \
+            src/routes/claimsEmailIntake.ts \
             src/services/followupScheduler.ts \
             src/services/smsDeliveryPolicy.ts \
             src/services/smsDeliveryStats.ts \
@@ -46,6 +63,8 @@ jobs:
         run: npm run verify:followup-candidates
       - name: Owner-protected follow-up integrity and regression
         run: npm run verify:owner-protected-followup
+      - name: Tenant notification isolation tests (mock providers)
+        run: node --test tests/aaDemoNotification.test.cjs
       - name: Twilio and scheduler safety smoke
         run: npx tsx tests/smsSafety.smoke.ts
       - name: OIM service SMS contract smoke
