@@ -1590,10 +1590,19 @@ ${assignmentDirectorySql}
     const tenant_slug = String((req.params as any).tenant_slug || "");
     const tenantId = await getTenantIdBySlug(tenant_slug);
     const jobId = Number((req.params as any).job_id);
+    const user = await requireJobReadUser(req, reply, tenantId);
+    if (!user || !("id" in user)) return;
+    // Archive is a CRM operation, not a field or Presentation permission.
+    if (!["platform_owner", "tenant_admin", "admin", "manager", "sales", "staff"].includes(String(user.role))) {
+      return reply.code(403).send({ ok: false, error: "Archive access denied" });
+    }
+    if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+      return reply.code(400).send({ ok: false, error: "Invalid job ID" });
+    }
     const body: any = (req as any).body || {};
     const reason = String(body.reason || "Archived / removed from active CRM by user").trim();
 
-    await pool.query(
+    const updated = await pool.query(
       `
       update jobs
          set stage = 'archived',
@@ -1602,9 +1611,13 @@ ${assignmentDirectorySql}
              updated_at = now()
        where tenant_id = $1
          and id = $2
+       returning id
       `,
       [tenantId, jobId]
     );
+    if (updated.rowCount !== 1) {
+      return reply.code(404).send({ ok: false, error: "Job not found" });
+    }
 
     await pool.query(
       `
